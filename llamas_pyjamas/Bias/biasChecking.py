@@ -279,6 +279,66 @@ def measure_edge_dc_offset(data: np.ndarray,
     return float(median), n, 'ok'
 
 
+def measure_edge_linear(data: np.ndarray,
+                        mask: np.ndarray,
+                        min_pixels: int = 500) -> dict:
+    """
+    Measure the residual bias separately in the bottom and top unilluminated stripes.
+
+    Some cameras' bias structure varies along y from frame to frame (green 1A flips
+    between two states differing by ~30 DN bottom-to-top), and a master dark carries
+    the state its frames were taken in. A single DC level cannot remove that, but the
+    stripes below and above the fibre stack sit at the two ends of the chip, so their
+    separate levels define a linear bias ramp in y. The inter-fibre gaps are not used:
+    they carry 10-20 DN of fibre-wing and scattered light.
+
+    Parameters
+    ----------
+    data : numpy.ndarray
+        2-D frame (master bias, and dark where matched, already subtracted).
+    mask : numpy.ndarray
+        Boolean stripe mask (``build_topbottom_stripe_mask``).
+    min_pixels : int
+        Minimum mask pixels required in *each* stripe.
+
+    Returns
+    -------
+    dict
+        ``status`` ('ok' or 'skipped'), ``bottom``/``top`` levels (DN), ``y_bottom``/
+        ``y_top`` (median row of each stripe's pixels), ``n_bottom``/``n_top``.
+        :func:`edge_linear_model` turns it into a per-row level.
+    """
+    data = np.asarray(data, dtype=np.float64)
+    out = {'status': 'skipped', 'bottom': float('nan'), 'top': float('nan'),
+           'y_bottom': float('nan'), 'y_top': float('nan'), 'n_bottom': 0, 'n_top': 0}
+    mask = np.asarray(mask, dtype=bool)
+    mid = data.shape[0] // 2
+    for name, rows_sl in (('bottom', slice(0, mid)), ('top', slice(mid, None))):
+        part = np.zeros_like(mask)
+        part[rows_sl] = mask[rows_sl]
+        n = int(np.count_nonzero(part))
+        out[f'n_{name}'] = n
+        if n < int(min_pixels):
+            return out
+        vals = data[part]
+        if np.nanmin(vals) == np.nanmax(vals):     # placeholder extension
+            return out
+        _, med, _ = sigma_clipped_stats(vals, sigma=3, maxiters=5)
+        out[name] = float(med)
+        out[f'y_{name}'] = float(np.median(np.nonzero(part)[0]))
+    if not (out['y_top'] > out['y_bottom']):
+        return out
+    out['status'] = 'ok'
+    return out
+
+
+def edge_linear_model(fit: dict, n_rows: int) -> np.ndarray:
+    """Per-row residual bias from :func:`measure_edge_linear` (linear in y through both stripes)."""
+    y = np.arange(n_rows, dtype=np.float64)
+    slope = (fit['top'] - fit['bottom']) / (fit['y_top'] - fit['y_bottom'])
+    return fit['bottom'] + slope * (y - fit['y_bottom'])
+
+
 # ---------------------------------------------------------------------------
 # Single-detector check
 # ---------------------------------------------------------------------------

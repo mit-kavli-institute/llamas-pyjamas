@@ -665,6 +665,9 @@ def build_edge_bias_config(config, extraction_path, flat_field_dir=None):
     """
     return {
         'enabled':       bool(config.get('edge_bias_dc_correction', True)),
+        # 'linear' (default): bottom and top stripes fitted separately, bias removed as a
+        # ramp in y; 'dc': one level for the whole extension (the earlier behaviour).
+        'mode':          str(config.get('edge_bias_mode', 'linear')).lower(),
         'min_distance':  float(config.get('edge_bias_min_distance', 20)),
         'min_pixels':    int(config.get('edge_bias_min_pixels', 500)),
         'use_flat_mask': bool(config.get('edge_bias_use_flat_mask', False)),

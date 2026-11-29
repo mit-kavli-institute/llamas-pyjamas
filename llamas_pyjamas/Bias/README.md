@@ -18,8 +18,18 @@ frame.
    camera, a constant level is estimated from the frame itself instead.
 2. **Master dark.** Applied to science, flux-standard and sky frames that have a matched dark.
    `scale × master dark` is subtracted (see below).
-3. **Edge DC.** The sigma-clipped median of the unlit stripes above the top fibre and below
-   the bottom fibre (more than 20 px from any fibre) is subtracted as a constant.
+3. **Edge DC.** The unlit stripes above the top fibre and below the bottom fibre (more than
+   20 px from any fibre) are measured separately (sigma-clipped medians), and the line
+   through the two levels is subtracted as a ramp in y (`edge_bias_mode = linear`, the
+   default). `edge_bias_mode = dc` subtracts one constant from both stripes instead, as
+   before. If either stripe is too small the linear mode falls back to the constant.
+   - Why linear: some cameras' bias slopes along y by a different amount from frame to
+     frame. Green 1A (MEF extension 2) flips between about +8 and −20 DN bottom-to-top,
+     and a master dark carries whichever state its frames were in, so a constant left
+     ramps of ~30 DN that became ~100-count ramps along the 1A slit in the RSS. Blue frames
+     with no matched dark show ramps of up to ~30 DN as well. The gaps between fibres are
+     not used: they carry 10–20 DN of fibre-wing and scattered light.
+   - A linear ramp does not capture curvature; a few DN can remain mid-chip.
    - Without a dark, this constant is mostly dark current: 0–65 DN on 1350 s frames. It cannot
      remove structured dark signal, such as the glow inside the fibre stack.
    - After a matched dark, it is a residual of about ±1 DN. It still removes any drift of the
@@ -115,7 +125,8 @@ cross-check:
 | Extension | `DARKSUB`, `DARKWHY` | Dark applied; if not, why |
 | Extension | `DARKFILE`, `DARKID`, `DARKSCL`, `DARKNCMB`, `DARKMETH`, `DARKLVL` | Dark used, frames combined, method, median DN removed |
 | Extension | `EDGEDC0`, `DARKRES`, `DARKNRAT`, `DARKNLOW`, `DARKFLAG` | Checks above |
-| Extension | `EDGEDC`, `EDGENPIX`, `EDGEDMIN`, `EDGESRC`, `EDGETRC` | Edge DC, its mask, and which traces drew it |
+| Extension | `EDGEDC`, `EDGENPIX`, `EDGEDMIN`, `EDGESRC`, `EDGETRC` | Edge DC (mean level subtracted), its mask, and which traces drew it |
+| Extension | `EDGEBOT`, `EDGETOP`, `EDGEYB`, `EDGEYT`, `EDGESLP` | Linear mode: bottom/top stripe levels and rows, and top minus bottom (DN) |
 | Extension (extraction) | `DARKVAR` | Whether the dark's noise reached the errors |
 
 ## Resuming

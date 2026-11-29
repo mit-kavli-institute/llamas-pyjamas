@@ -33,7 +33,9 @@ from llamas_pyjamas.Bias import (BiasNotFoundError, BiasReadModeError, generate_
                                  camera_of_header, verify_camera_hdu)
 from llamas_pyjamas.Bias.biasChecking import (build_interfibre_mask,
                                               build_topbottom_stripe_mask,
-                                              measure_edge_dc_offset)
+                                              edge_linear_model,
+                                              measure_edge_dc_offset,
+                                              measure_edge_linear)
 from llamas_pyjamas.Masking.cosmicLlamas import (clean_cosmic_rays, cosmic_ray_enabled,
                                                  save_cosmic_ray_masks, stamp_cosmic_rays)
 from llamas_pyjamas.Masking.cosmicLlamas import default_settings as default_cr_settings
@@ -214,6 +216,8 @@ def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
     min_px = int(eb.get('min_pixels', 500))
     stats = {'edge_dc': 0.0, 'edge_npix': 0, 'edge_dmin': dmin, 'edge_src': 'disabled',
              'level_stripes': float('nan'), 'level_combined': float('nan'),
+             'edge_bottom': float('nan'), 'edge_top': float('nan'),
+             'edge_slope': float('nan'),
              'bench': bench, 'side': side, 'color': color}
 
     # Guard against double application: bias-first preprocessing (biasFirst.py)
@@ -221,7 +225,10 @@ def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
     if 'EDGEDC' in header and str(header.get('EDGESRC', '')) not in ('', 'disabled'):
         stats.update(edge_dc=float(header.get('EDGEDC', 0.0)),
                      edge_npix=int(header.get('EDGENPIX', 0)),
-                     edge_src='pre-applied')
+                     edge_src='pre-applied',
+                     edge_bottom=float(header.get('EDGEBOT', float('nan'))),
+                     edge_top=float(header.get('EDGETOP', float('nan'))),
+                     edge_slope=float(header.get('EDGESLP', float('nan'))))
         logger.info(f"Edge-bias {bench}{side} {color}: already applied upstream "
                     f"(EDGEDC={header.get('EDGEDC', 0.0):.2f} DN) — skipping")
         return data, stats
@@ -236,6 +243,34 @@ def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
     stripe_mask = build_topbottom_stripe_mask(tracer, data.shape, min_distance=dmin)
     lvl_s, n_s, st_s = measure_edge_dc_offset(data, stripe_mask, min_pixels=min_px)
     stats['level_stripes'] = lvl_s if st_s == 'ok' else float('nan')
+
+    # Linear mode (default): bottom and top stripes measured separately and the bias
+    # removed as a ramp in y. Falls back to the single DC level when either stripe is
+    # too small.
+    if str(eb.get('mode', 'linear')).lower() == 'linear' and st_s == 'ok':
+        fit = measure_edge_linear(data, stripe_mask, min_pixels=min_px)
+        if fit['status'] == 'ok':
+            ramp = edge_linear_model(fit, data.shape[0])
+            corrected = data - ramp[:, None]
+            edge_dc = float(ramp.mean())
+            slope = float(fit['top'] - fit['bottom'])
+            stats.update(edge_dc=edge_dc, edge_npix=int(n_s), edge_src='stripes-linear',
+                         edge_bottom=fit['bottom'], edge_top=fit['top'], edge_slope=slope)
+            header['EDGEDC']   = (edge_dc, 'Edge-bias mean level subtracted (DN)')
+            header['EDGENPIX'] = (int(n_s), 'Edge-bias mask pixel count')
+            header['EDGEDMIN'] = (dmin, 'Edge-bias min distance from fibre (px)')
+            header['EDGESRC']  = ('stripes-linear', 'Edge-bias mask source')
+            header['EDGEBOT']  = (fit['bottom'], 'Edge-bias bottom-stripe level (DN)')
+            header['EDGETOP']  = (fit['top'], 'Edge-bias top-stripe level (DN)')
+            header['EDGEYB']   = (fit['y_bottom'], 'Edge-bias bottom-stripe row')
+            header['EDGEYT']   = (fit['y_top'], 'Edge-bias top-stripe row')
+            header['EDGESLP']  = (slope, 'Edge-bias top minus bottom (DN)')
+            logger.info(f"Edge-bias {bench}{side} {color}: subtracted linear ramp "
+                        f"{fit['bottom']:.2f} -> {fit['top']:.2f} DN (rows "
+                        f"{fit['y_bottom']:.0f} -> {fit['y_top']:.0f})")
+            return corrected, stats
+        logger.info(f"Edge-bias {bench}{side} {color}: linear fit unavailable "
+                    f"(bottom n={fit['n_bottom']}, top n={fit['n_top']}); using single DC")
 
     chosen_lvl, chosen_n, chosen_st, src = lvl_s, n_s, st_s, 'stripes'
 
@@ -283,14 +318,25 @@ def _write_edge_qa_rows(qa_csv, science_file, primary_hdr, results):
         return '' if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}"
     ts = primary_hdr.get('DATE-OBS', primary_hdr.get('DATE', ''))
     wth = primary_hdr.get('WTH-TEMP', '')
+    columns = ['timestamp', 'science_file', 'camera', 'bench', 'side', 'color',
+               'edge_dc', 'edge_npix', 'level_stripes', 'level_stripes_plus_flat',
+               'edge_src', 'wth_temp', 'edge_bottom', 'edge_top', 'edge_slope']
     os.makedirs(os.path.dirname(qa_csv) or '.', exist_ok=True)
     is_new = not os.path.exists(qa_csv)
+    if not is_new:
+        # A file from an older pipeline has fewer columns; appending wider rows under its
+        # header would make it unreadable, so set it aside and start a new one.
+        with open(qa_csv, newline='') as fh:
+            existing = next(csv.reader(fh), [])
+        if existing != columns:
+            os.replace(qa_csv, qa_csv + '.prev')
+            logger.info(f"Edge-bias QA: {os.path.basename(qa_csv)} had an older column "
+                        f"layout; moved to {os.path.basename(qa_csv)}.prev")
+            is_new = True
     with open(qa_csv, 'a', newline='') as fh:
         w = csv.writer(fh)
         if is_new:
-            w.writerow(['timestamp', 'science_file', 'camera', 'bench', 'side', 'color',
-                        'edge_dc', 'edge_npix', 'level_stripes', 'level_stripes_plus_flat',
-                        'edge_src', 'wth_temp'])
+            w.writerow(columns)
         for r in results:
             if not r:
                 continue
@@ -302,7 +348,8 @@ def _write_edge_qa_rows(qa_csv, science_file, primary_hdr, results):
                         st['bench'], st['side'], st['color'],
                         _fmt(st['edge_dc']), st['edge_npix'],
                         _fmt(st['level_stripes']), _fmt(st['level_combined']),
-                        st['edge_src'], wth])
+                        st['edge_src'], wth, _fmt(st.get('edge_bottom')),
+                        _fmt(st.get('edge_top')), _fmt(st.get('edge_slope'))])
 
 
 def select_bias_for_extension(hdu_data, header, tracer, use_bias, bench, side, color):

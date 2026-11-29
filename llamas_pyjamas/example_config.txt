@@ -87,6 +87,10 @@ twilight_throughput = true
 #
 # Master switch (default true).
 edge_bias_dc_correction = true
+# linear (default): the stripes below and above the fibre stack are measured separately
+# and the bias is removed as a ramp in y (some cameras' bias slopes along y by an amount
+# that changes from frame to frame). dc: one constant for the whole extension.
+edge_bias_mode = linear
 # Minimum distance (px) from any fibre for a pixel to count as unilluminated (default 20).
 edge_bias_min_distance = 20
 # Minimum unilluminated pixels needed, else the extension is skipped (default 500).
@@ -99,7 +103,8 @@ edge_bias_use_flat_mask = false
 edge_bias_flat_frac = 0.1
 #
 # QA: per-extension offsets are written to {extraction_output_dir}/edge_bias_levels.csv
-# and the EDGEDC, EDGENPIX, EDGEDMIN, EDGESRC header keywords.
+# and the EDGEDC, EDGENPIX, EDGEDMIN, EDGESRC header keywords (linear mode adds EDGEBOT,
+# EDGETOP, EDGEYB, EDGEYT and EDGESLP, the top-minus-bottom stripe difference).
 
 #calibration files to include
 red_flat_file = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/trace_flats/LLAMAS_2025-05-23T12_34_47.516_mef.fits
