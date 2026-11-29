@@ -94,6 +94,11 @@ edge_bias_dc_correction = true
 # and the bias is removed as a ramp in y (some cameras' bias slopes along y by an amount
 # that changes from frame to frame). dc: one constant for the whole extension.
 edge_bias_mode = linear
+# linear mode: also follow the bias curvature along y from unlit columns (green's red end,
+# pipeline x 2000-2045) where a dark was subtracted; in frames with no dark only for the
+# cameras listed in edge_bias_block_nodark. Calibration frames never use it. See Bias/README.md.
+edge_bias_block = true
+edge_bias_block_nodark = green1A
 # Minimum distance (px) from any fibre for a pixel to count as unilluminated (default 20).
 edge_bias_min_distance = 20
 # Minimum unilluminated pixels needed, else the extension is skipped (default 500).

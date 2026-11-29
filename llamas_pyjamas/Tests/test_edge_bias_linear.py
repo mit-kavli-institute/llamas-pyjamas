@@ -94,5 +94,79 @@ class TestEdgeLinear(unittest.TestCase):
             self.assertTrue(os.path.exists(path + '.prev'))
 
 
+class _WideTracer:
+    """Full-width (2048 px) tracer: fibre rows 40-359, stripes rows <20 and >379."""
+
+    def __init__(self):
+        self.fiberimg = -np.ones((NY, 2048), dtype=int)
+        self.fiberimg[40:360] = 0
+
+
+def _curved_frame(seed=1):
+    """Green-like frame: linear bias ramp + a row-wise bump (bias curvature) in every column,
+    fibre light only blueward of x=1950 (green's red end, x 2000-2045, stays dark)."""
+    rng = np.random.default_rng(seed)
+    y = np.arange(NY)
+    bias = np.linspace(-20.0, 10.0, NY) + 6.0 * np.exp(-0.5 * ((y - 150) / 50.0) ** 2)
+    img = bias[:, None] + rng.normal(0, 2.0, (NY, 2048))
+    img[40:360, :1950] += 80.0
+    return img, bias
+
+
+class TestEdgeBlock(unittest.TestCase):
+
+    def _run(self, hdr, color='green', bench='1', side='A', block=True):
+        img, bias = _curved_frame()
+        corr, st = _apply_edge_bias(img, _WideTracer(), hdr, bench, side, color,
+                                    {'enabled': True, 'mode': 'linear', 'min_distance': 5,
+                                     'block': block, 'block_nodark': ['green1A']})
+        return corr, st, bias
+
+    def test_block_removes_curvature_with_dark(self):
+        hdr = fits.Header({'DARKSUB': True})
+        corr, st, _ = self._run(hdr, bench='2')
+        self.assertEqual(st['edge_src'], 'stripes+block')
+        binned = [np.median(corr[y, 2000:2046]) for y in np.array_split(np.arange(20, 380), 22)]
+        self.assertLess(np.ptp(binned), 1.5)                # line alone leaves the 6 DN bump
+        self.assertGreater(hdr['EDGECURV'], 4.0)
+        self.assertEqual(hdr['EDGEBLK'], '2000-2045')
+
+    def test_line_alone_leaves_bump(self):
+        hdr = fits.Header({'DARKSUB': True})
+        corr, st, _ = self._run(hdr, bench='2', block=False)
+        self.assertEqual(st['edge_src'], 'stripes-linear')
+        binned = [np.median(corr[y, 2000:2046]) for y in np.array_split(np.arange(20, 380), 22)]
+        self.assertGreater(np.ptp(binned), 4.0)
+
+    def test_fibre_light_is_kept(self):
+        hdr = fits.Header({'DARKSUB': True})
+        corr, _, _ = self._run(hdr, bench='2')
+        self.assertAlmostEqual(np.median(corr[100:300, 500:1500]), 80.0, delta=1.5)
+
+    def test_stripes_stay_anchored(self):
+        img, bias = _curved_frame()
+        hdr = fits.Header({'DARKSUB': True})
+        corr, _ = _apply_edge_bias(img, _WideTracer(), hdr, '2', 'A', 'green',
+                                   {'enabled': True, 'mode': 'linear', 'min_distance': 5})
+        self.assertAlmostEqual(np.median(corr[:15]), 0.0, delta=0.5)
+        self.assertAlmostEqual(np.median(corr[385:]), 0.0, delta=0.5)
+
+    def test_no_dark_only_listed_camera(self):
+        for bench, side, expect in (('1', 'A', 'stripes+block'), ('2', 'A', 'stripes-linear')):
+            hdr = fits.Header({'DARKSUB': False, 'DARKWHY': 'no SLOW 2700 s dark'})
+            _, st, _ = self._run(hdr, bench=bench, side=side)
+            self.assertEqual(st['edge_src'], expect, (bench, side))
+
+    def test_calibration_frames_never_use_block(self):
+        hdr = fits.Header({'DARKSUB': False, 'DARKWHY': 'calibration frame'})
+        _, st, _ = self._run(hdr, bench='1', side='A')
+        self.assertEqual(st['edge_src'], 'stripes-linear')
+
+    def test_other_colours_unaffected(self):
+        hdr = fits.Header({'DARKSUB': True})
+        _, st, _ = self._run(hdr, color='red', bench='2')
+        self.assertEqual(st['edge_src'], 'stripes-linear')
+
+
 if __name__ == '__main__':
     unittest.main()

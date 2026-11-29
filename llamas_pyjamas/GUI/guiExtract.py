@@ -31,9 +31,9 @@ from llamas_pyjamas.File.llamasRSS import MASK_CR_MISSING, MASK_CR_PARTIAL
 from llamas_pyjamas.DataModel.validate import get_placeholder_extension_indices, validate_for_gui
 from llamas_pyjamas.Bias import (BiasNotFoundError, BiasReadModeError, generate_fallback_bias_hdu,
                                  camera_of_header, verify_camera_hdu)
-from llamas_pyjamas.Bias.biasChecking import (build_interfibre_mask,
+from llamas_pyjamas.Bias.biasChecking import (EDGE_BLOCK_COLUMNS, build_interfibre_mask,
                                               build_topbottom_stripe_mask,
-                                              edge_linear_model,
+                                              edge_block_curvature, edge_linear_model,
                                               measure_edge_dc_offset,
                                               measure_edge_linear)
 from llamas_pyjamas.Masking.cosmicLlamas import (clean_cosmic_rays, cosmic_ray_enabled,
@@ -201,6 +201,33 @@ def _load_unillum_mask(mask_dir, bench, side, color, shape):
     return None
 
 
+def _edge_block_columns(header, bench, side, color, edge_bias):
+    """Unlit columns to use for the edge-bias curvature on this extension, or None.
+
+    The block (``biasChecking.EDGE_BLOCK_COLUMNS``; green only so far) is used when
+    ``edge_bias['block']`` is on and either
+
+    * a master dark was subtracted (``DARKSUB``), so the block holds only bias; or
+    * the camera is listed in ``edge_bias['block_nodark']`` (default green 1A, whose bias
+      structure is purely row-wise) and the frame is not a calibration frame.
+
+    Without a dark the other cameras' blocks also carry dark glow that varies in x, which
+    must not be removed as bias. Calibration frames (flats, twilights, arcs) are never
+    used: the dichroic roll-off puts light in the block.
+    """
+    eb = edge_bias or {}
+    color = str(color).lower()
+    if not eb.get('block', True) or color not in EDGE_BLOCK_COLUMNS:
+        return None
+    if header.get('DARKSUB', False) is True:
+        return EDGE_BLOCK_COLUMNS[color]
+    why = str(header.get('DARKWHY', '')).strip().lower()
+    nodark = {str(c).strip().lower() for c in eb.get('block_nodark', ('green1A',))}
+    if f'{color}{bench}{str(side).upper()}'.lower() in nodark and why and why != 'calibration frame':
+        return EDGE_BLOCK_COLUMNS[color]
+    return None
+
+
 def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
     """Measure and subtract a per-extension DC offset from unilluminated pixels.
 
@@ -251,15 +278,27 @@ def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
         fit = measure_edge_linear(data, stripe_mask, min_pixels=min_px)
         if fit['status'] == 'ok':
             ramp = edge_linear_model(fit, data.shape[0])
+            src = 'stripes-linear'
+            curv_pp = 0.0
+            block = _edge_block_columns(header, bench, side, color, eb)
+            if block is not None:
+                curv = edge_block_curvature(data, fit, block)
+                ramp = ramp + curv
+                curv_pp = float(np.ptp(curv))
+                src = 'stripes+block'
             corrected = data - ramp[:, None]
             edge_dc = float(ramp.mean())
             slope = float(fit['top'] - fit['bottom'])
-            stats.update(edge_dc=edge_dc, edge_npix=int(n_s), edge_src='stripes-linear',
+            stats.update(edge_dc=edge_dc, edge_npix=int(n_s), edge_src=src,
                          edge_bottom=fit['bottom'], edge_top=fit['top'], edge_slope=slope)
             header['EDGEDC']   = (edge_dc, 'Edge-bias mean level subtracted (DN)')
             header['EDGENPIX'] = (int(n_s), 'Edge-bias mask pixel count')
             header['EDGEDMIN'] = (dmin, 'Edge-bias min distance from fibre (px)')
-            header['EDGESRC']  = ('stripes-linear', 'Edge-bias mask source')
+            header['EDGESRC']  = (src, 'Edge-bias mask source')
+            if block is not None:
+                header['EDGEBLK']  = (f'{block[0]}-{block[1]}',
+                                      'Edge-bias unlit block columns (pipeline x)')
+                header['EDGECURV'] = (curv_pp, 'Edge-bias block curvature peak-to-peak (DN)')
             header['EDGEBOT']  = (fit['bottom'], 'Edge-bias bottom-stripe level (DN)')
             header['EDGETOP']  = (fit['top'], 'Edge-bias top-stripe level (DN)')
             header['EDGEYB']   = (fit['y_bottom'], 'Edge-bias bottom-stripe row')
@@ -267,7 +306,8 @@ def _apply_edge_bias(data, tracer, header, bench, side, color, edge_bias):
             header['EDGESLP']  = (slope, 'Edge-bias top minus bottom (DN)')
             logger.info(f"Edge-bias {bench}{side} {color}: subtracted linear ramp "
                         f"{fit['bottom']:.2f} -> {fit['top']:.2f} DN (rows "
-                        f"{fit['y_bottom']:.0f} -> {fit['y_top']:.0f})")
+                        f"{fit['y_bottom']:.0f} -> {fit['y_top']:.0f})"
+                        + (f" + block curvature {curv_pp:.2f} DN p-p" if block else ""))
             return corrected, stats
         logger.info(f"Edge-bias {bench}{side} {color}: linear fit unavailable "
                     f"(bottom n={fit['n_bottom']}, top n={fit['n_top']}); using single DC")

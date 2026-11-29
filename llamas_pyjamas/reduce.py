@@ -676,6 +676,10 @@ def build_edge_bias_config(config, extraction_path, flat_field_dir=None):
         # 'linear' (default): bottom and top stripes fitted separately, bias removed as a
         # ramp in y; 'dc': one level for the whole extension (the earlier behaviour).
         'mode':          str(config.get('edge_bias_mode', 'linear')).lower(),
+        # linear mode: also follow bias curvature along y from unlit columns (green's red
+        # end) when a dark was subtracted, or always for the cameras in block_nodark.
+        'block':         bool(config.get('edge_bias_block', True)),
+        'block_nodark':  _as_list(config.get('edge_bias_block_nodark', 'green1A')),
         'min_distance':  float(config.get('edge_bias_min_distance', 20)),
         'min_pixels':    int(config.get('edge_bias_min_pixels', 500)),
         'use_flat_mask': bool(config.get('edge_bias_use_flat_mask', False)),

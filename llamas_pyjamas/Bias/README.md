@@ -29,7 +29,26 @@ frame.
      ramps of ~30 DN that became ~100-count ramps along the 1A slit in the RSS. Blue frames
      with no matched dark show ramps of up to ~30 DN as well. The gaps between fibres are
      not used: they carry 10–20 DN of fibre-wing and scattered light.
-   - A linear ramp does not capture curvature; a few DN can remain mid-chip.
+   - **Unlit-block curvature** (`edge_bias_block = true`, default). A line leaves the bias
+     curvature along y: 4–8 DN in green 1A, which changes shape from frame to frame. Green's
+     red end beyond the dichroic cut, pipeline x 2000–2045 (raw x 2–47; green is flipped in
+     x), gets no fibre light on sky (fibre minus gap ≤ 1.5 DN) and no diffuse pedestal.
+     Its per-row median minus the line, smoothed over 64 rows, is subtracted as well. A
+     linear term is removed from it so it is exactly zero at both stripe centres, so the
+     stripes stay the anchors. Headers: `EDGESRC = stripes+block`, `EDGEBLK`, `EDGECURV`
+     (peak to peak, DN).
+     - It is used where a dark was subtracted (matched or scaled), since the block then holds
+       only bias. In frames with no dark it is used only for the cameras in
+       `edge_bias_block_nodark` (default green 1A, whose bias structure is purely along rows);
+       the other cameras' blocks then also hold dark glow, which varies in x.
+     - Never on calibration frames: in twilight and lamp flats the dichroic roll-off puts
+       100–500 DN of red continuum into the block.
+     - Blue and red have no block yet.
+   - **This step models bias only.** It contains no scattered-light term: on sky the block
+     shows no pedestal to within ~1 DN. Scattered light (visible in twilight at the red end,
+     U-shaped along the slit, ~0.2–2.5% of the peak) belongs in a separate module built from
+     sky flats; anything added later must not be folded into the edge bias. The other
+     additive stages (sky pedestal / floor template, edge-refine) are documented in Sky/.
    - Without a dark, this constant is mostly dark current: 0–65 DN on 1350 s frames. It cannot
      remove structured dark signal, such as the glow inside the fibre stack.
    - After a matched dark, it is a residual of about ±1 DN. It still removes any drift of the
@@ -135,6 +154,8 @@ cross-check:
 | Extension | `EDGEDC0`, `DARKRES`, `DARKNRAT`, `DARKNLOW`, `DARKFLAG` | Checks above |
 | Extension | `EDGEDC`, `EDGENPIX`, `EDGEDMIN`, `EDGESRC`, `EDGETRC` | Edge DC (mean level subtracted), its mask, and which traces drew it |
 | Extension | `EDGEBOT`, `EDGETOP`, `EDGEYB`, `EDGEYT`, `EDGESLP` | Linear mode: bottom/top stripe levels and rows, and top minus bottom (DN) |
+| Extension | `EDGEBLK`, `EDGECURV` | Unlit-block curvature: block columns (pipeline x) and its peak to peak (DN) |
+| Extension | `DARKMTCH` | `matched` or `scaled` dark |
 | Extension (extraction) | `DARKVAR` | Whether the dark's noise reached the errors |
 
 ## Resuming

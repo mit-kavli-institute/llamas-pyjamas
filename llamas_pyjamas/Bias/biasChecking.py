@@ -339,6 +339,53 @@ def edge_linear_model(fit: dict, n_rows: int) -> np.ndarray:
     return fit['bottom'] + slope * (y - fit['y_bottom'])
 
 
+# Unlit detector columns, in PIPELINE orientation, that receive no fibre light on sky:
+# green's red end, beyond the dichroic cut (pipeline x increases to the red; raw x 2-47).
+# Measured on ut20261001_02: fibre minus gap <= 1.5 DN on 1800 s science frames, and no
+# diffuse pedestal (block minus the stripe line flat to ~1 DN where a dark was subtracted).
+# NOT dark in twilight or lamp flats (the dichroic roll-off passes 100-500 DN of a red
+# continuum), so the block is only used on science, standard and sky frames.
+EDGE_BLOCK_COLUMNS = {'green': (2000, 2045)}
+EDGE_BLOCK_WINDOW = 64      # rows; running-median width of the block profile
+
+
+def edge_block_curvature(data: np.ndarray, fit: dict, columns: Tuple[int, int],
+                         window: int = EDGE_BLOCK_WINDOW) -> np.ndarray:
+    """Per-row bias curvature beyond the stripe line, from an unlit column block.
+
+    Some bias structure varies along y in a way a line through the bottom and top stripes
+    cannot follow (green 1A: 4-8 DN left after the line). Where a block of columns gets no
+    light, its per-row median minus the line is that curvature. It is smoothed with a
+    running median of `window` rows, then a linear term is removed so it is exactly zero
+    at both stripe centres: the stripes, which average every column outside the slit,
+    stay the anchors of the bias model.
+
+    Parameters
+    ----------
+    data : numpy.ndarray
+        2-D frame in pipeline orientation, master bias (and dark) subtracted.
+    fit : dict
+        ``status == 'ok'`` result of :func:`measure_edge_linear` on the same frame.
+    columns : (int, int)
+        First and last unlit column, inclusive, in pipeline orientation.
+
+    Returns
+    -------
+    numpy.ndarray
+        Curvature C(y), one value per row, to subtract in addition to the line.
+    """
+    x0, x1 = columns
+    line = edge_linear_model(fit, data.shape[0])
+    block = np.nanmedian(np.asarray(data, dtype=np.float64)[:, x0:x1 + 1], axis=1) - line
+    block = np.where(np.isfinite(block), block, 0.0)
+    curv = scipy.ndimage.median_filter(block, size=int(window), mode='nearest')
+    yb, yt = fit['y_bottom'], fit['y_top']
+    cb = float(np.interp(yb, np.arange(curv.size), curv))
+    ct = float(np.interp(yt, np.arange(curv.size), curv))
+    y = np.arange(curv.size, dtype=np.float64)
+    return curv - (cb + (ct - cb) * (y - yb) / (yt - yb))
+
+
 # ---------------------------------------------------------------------------
 # Single-detector check
 # ---------------------------------------------------------------------------
