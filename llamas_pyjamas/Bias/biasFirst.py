@@ -153,7 +153,9 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
         The matched master dark (science, flux-standard and sky frames only).
         The scale is the frame's DEXPTIME over the darks'.
     dark_note : str
-        Why there is no dark, stamped in DARKSUB's comment when ``dark`` is None.
+        Why there is no dark, stamped in DARKWHY when ``dark`` is None. With a dark,
+        a note starting 'scaled' (from ``darkLlamas.match_dark``) marks a dark of a
+        different exposure scaled to the frame; DARKMTCH records which.
 
     Returns
     -------
@@ -323,6 +325,8 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                     header['DARKFILE'] = (os.path.abspath(dark.path), 'Master dark file')
                     header['DARKID'] = (dark.darkid, 'Master dark identity')
                     header['DARKSCL'] = (float(scale), 'Scale applied to the master dark')
+                    header['DARKMTCH'] = ('scaled' if str(dark_note).startswith('scaled')
+                                          else 'matched', 'Dark exposure matched or scaled')
                     header['DARKNCMB'] = (int(info['ncombine']), 'Dark frames in the master')
                     header['DARKMETH'] = (str(info['method']), 'How the darks were combined')
                     header['DARKLVL'] = (float(np.median(scale * dark_data)),

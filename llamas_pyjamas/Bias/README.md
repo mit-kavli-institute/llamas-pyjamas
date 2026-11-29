@@ -53,7 +53,15 @@ button in `Utils/reduxSetupGUI`.
   total dark accumulation time, about 1 s more than the shutter time.
 - If either side lacks `DEXPTIME`, the ratio of `REXPTIME` values is used instead.
 - A scale more than 5% from 1 is warned about, since the exposure may have been cut short.
-- A frame with no match is reduced with the bias and edge DC only, and the end-of-run
+- **Scaled darks.** With no group within the tolerance, the frame uses the group nearest in
+  exposure among those at least `dark_min_exptime_frac` (default 0.8) as long as the frame,
+  longer being fine, scaled the same way. A shorter dark is not scaled up further, since
+  that would also amplify its noise and the bias offset it carries. The header records
+  `DARKMTCH = scaled` (or `matched`), and the scale is not warned about. Setting
+  `dark_min_exptime_frac = 0` turns this off.
+  - The master dark is darks minus master bias, so it carries the darks' bias state; at
+    scale s, (s − 1) × that offset is left behind. The edge-bias step that follows removes it.
+- A frame with no dark is reduced with the bias and edge DC only, and the end-of-run
   report says so.
 
 **Master dark** (`darkLlamas.build_master_dark`). Per camera, the dark frames are combined,

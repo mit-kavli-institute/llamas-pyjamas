@@ -58,8 +58,9 @@ from llamas_pyjamas.Bias.llamasBias import BiasLlamas
 from llamas_pyjamas.Bias.biasFirst import (bias_correct_frame, dark_summary, expected_provenance,
                                            resolve_master_bias_file)
 from llamas_pyjamas.Bias.biasFirstResume import CALIBRATION_ROLES, is_product_of, redo_stale_frames
-from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_TOLERANCE, build_master_dark,
-                                            check_dark_files, group_darks, match_dark)
+from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_MIN_EXPTIME_FRAC, DEFAULT_TOLERANCE,
+                                            build_master_dark, check_dark_files,
+                                            dark_match_kind, group_darks, match_dark)
 from llamas_pyjamas.Masking.cosmicLlamas import (copy_cosmic_ray_stamps, cosmic_ray_id,
                                                  cosmic_ray_settings, describe_settings)
 from llamas_pyjamas.Cube.crr_cube_constructor import CRRCubeConstructor, CRRCubeConfig
@@ -260,6 +261,13 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     except (TypeError, ValueError):
         errors.append(f"'dark_exptime_tolerance' is not a number: "
                       f"{config.get('dark_exptime_tolerance')!r}")
+    try:
+        min_frac = float(config.get('dark_min_exptime_frac', DEFAULT_MIN_EXPTIME_FRAC))
+        if min_frac < 0:
+            errors.append(f"'dark_min_exptime_frac' must be >= 0 (0 disables), got {min_frac}")
+    except (TypeError, ValueError):
+        errors.append(f"'dark_min_exptime_frac' is not a number: "
+                      f"{config.get('dark_min_exptime_frac')!r}")
 
     if 'disk_estimate_factor' in config:
         warnings.append("'disk_estimate_factor' is no longer used: the disk-space check now "
@@ -2384,16 +2392,19 @@ def prepare_master_darks(config, frame_roles, slow_bias, fast_bias, output_dir, 
             out[f] = (None, None, 'no darks listed')
         return out
     tol = float(config.get('dark_exptime_tolerance', DEFAULT_TOLERANCE))
+    min_frac = float(config.get('dark_min_exptime_frac', DEFAULT_MIN_EXPTIME_FRAC))
     groups = group_darks(darks)
     print("DARK FRAMES")
     for g in groups:
         print(f"  {g.label} x {len(g.files)}"
               + ("   WARNING: fewer than 3, see Bias/README.md" if len(g.files) < 3 else ""))
     masters = {}
-    print(f"Dark matching (same read mode, exposure within {tol:.0%}):")
+    print(f"Dark matching (same read mode, exposure within {tol:.0%}; else a dark at least "
+          f"{min_frac:.0%} as long, scaled):")
     for f in targets:
         hdr = fits.getheader(f, 0)
-        group, scale, note = match_dark(hdr, groups, tol)
+        group, scale, note = match_dark(hdr, groups, tol, min_frac)
+        scaled = dark_match_kind(hdr, group, tol) == 'scaled'
         if group is not None:
             key = (group.mode, group.rexptime)
             if key not in masters:
@@ -2406,9 +2417,12 @@ def prepare_master_darks(config, frame_roles, slow_bias, fast_bias, output_dir, 
             out[f] = (None, None, note)
         print(f"  {os.path.basename(f)}  {str(hdr.get('OBJECT') or ''):20s} "
               + (f"-> {group.label} darks, scale {scale:.4f}" if group else f"NOT corrected: {note}")
-              + (f"  WARNING: {note}" if group is not None and note else ""))
+              + (" (scaled)" if scaled else "")
+              + (f"  WARNING: {note}" if group is not None and note and not scaled else ""))
         if group is None:
             logger.warning(f"No dark for {os.path.basename(f)}: {note}")
+        elif scaled:
+            logger.info(f"Dark for {os.path.basename(f)}: {note}")
         elif note:
             logger.warning(f"Dark for {os.path.basename(f)}: {note}")
     return out

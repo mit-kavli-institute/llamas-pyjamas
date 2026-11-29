@@ -26,8 +26,8 @@ from astropy.io import fits
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import llamas_pyjamas
-from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_TOLERANCE, group_darks_from_headers,
-                                            match_dark)
+from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_MIN_EXPTIME_FRAC, DEFAULT_TOLERANCE,
+                                            group_darks_from_headers, match_dark)
 from llamas_pyjamas.Bias.llamasBias import BiasLlamas
 from llamas_pyjamas.Masking.cosmicLlamas import CHANNELS as CR_CHANNELS
 from llamas_pyjamas.Masking.cosmicLlamas import default_settings as default_cr_settings
@@ -134,6 +134,7 @@ CONFIG_CATALOG = [
         *_cosmic_ray_catalog(),
         ('read_noise', 'float', '3.5', None, 'CCD read noise (e-) fallback if not in the lab table.'),
         ('dark_exptime_tolerance', 'float', '0.10', None, 'A dark matches a frame with the same read mode and a requested exposure within this fraction.'),
+        ('dark_min_exptime_frac', 'float', '0.8', None, 'With no match, use a dark at least this fraction as long as the frame (longer is fine), scaled by exposure time. 0 disables.'),
     ]),
     ('Extraction', [
         ('extraction_method', 'enum', 'horne', ['horne', 'boxcar', 'optimal'], 'Extraction algorithm.'),
@@ -1197,8 +1198,14 @@ class ReduxSetupWindow(QtWidgets.QMainWindow):
             tol = float(self._config_overrides.get('dark_exptime_tolerance') or DEFAULT_TOLERANCE)
         except ValueError:
             tol = DEFAULT_TOLERANCE
+        try:
+            min_frac = float(self._config_overrides.get('dark_min_exptime_frac')
+                             or DEFAULT_MIN_EXPTIME_FRAC)
+        except ValueError:
+            min_frac = DEFAULT_MIN_EXPTIME_FRAC
         frames = set(a['science']) | set(a['flux_standard'])
-        unmatched = sum(1 for p in frames if match_dark(timing.get(p, {}), groups, tol)[0] is None)
+        unmatched = sum(1 for p in frames
+                        if match_dark(timing.get(p, {}), groups, tol, min_frac)[0] is None)
         text = f"Darks: {len(a['dark'])} (" + ', '.join(f'{g.label} ×{len(g.files)}' for g in groups) + ')'
         if unmatched:
             text += f", no dark for {unmatched}/{len(frames)} science+std"

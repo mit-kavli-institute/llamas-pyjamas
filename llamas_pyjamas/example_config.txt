@@ -31,6 +31,9 @@
 # mode and an exposure within dark_exptime_tolerance (default 0.10). See Bias/README.md.
 #dark_files = /path/to/dark1_mef.fits, /path/to/dark2_mef.fits, /path/to/dark3_mef.fits
 #dark_exptime_tolerance = 0.10
+# With no dark within that tolerance, use a dark at least this fraction as long as the
+# frame (longer is fine), scaled by exposure time (default 0.8; 0 disables).
+#dark_min_exptime_frac = 0.8
 
 #==============================================================================
 # COSMIC RAY REMOVAL
