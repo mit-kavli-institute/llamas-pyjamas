@@ -360,6 +360,33 @@ def _apply_edge_extrap(vals, x, x_lo, x_hi, mode='linear', slope_win=50):
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _pooled_rms(resids):
+    """(rms, n) of a list of residual arrays; (nan, 0) when empty."""
+    if not resids:
+        return float('nan'), 0
+    r = np.concatenate(resids)
+    r = r[np.isfinite(r)]
+    return (float(np.sqrt(np.mean(r ** 2))) if r.size else float('nan')), int(r.size)
+
+
+def _reference_fit_rms(detections, xshift, identity, ref_line_xshift, x, match_tol):
+    """(rms, n) of the night-arc line residuals under an existing (reference) xshift.
+
+    Each fibre's detected lines are matched to the catalogue predicted through
+    ``xshift`` (no epoch bootstrap: this is how the reference solution would be
+    used as is), and the residual is target xshift minus ``xshift`` at the line.
+    """
+    resids = []
+    for i, (tcent, ecent) in enumerate(detections):
+        if tcent is None or identity[i] or not _monotonic(xshift[i]):
+            continue
+        pred = np.interp(ref_line_xshift, xshift[i], x)
+        mp, mt, _ = _match_lines(tcent, ecent, pred, ref_line_xshift, match_tol)
+        if mp.size:
+            resids.append(mt - np.interp(mp, x, xshift[i]))
+    return _pooled_rms(resids)
+
+
 def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None,
                  surface_order_x=3, surface_order_fiber=2,
                  perturb_order=0, perturb_min_lines=8, perturb_shrink_lines=5.0,
@@ -368,13 +395,15 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                  match_tol_pass1=4.0, match_tol_pass2=4.0,
                  sigdetect=5.0, fwhm=4.0, line_source=None, detection_cache=None,
                  edge_extrap='linear', harvest_lines=True, harvest_sigdetect=3.0,
-                 harvest_min_cameras=3, harvest_tol=2.0):
+                 harvest_min_cameras=3, harvest_tol=2.0,
+                 camera_max_rms=1.0, camera_min_coverage=0.8):
     """Hybrid per-camera 2D surface + per-fibre perturbation xshift refinement.
 
     Saves ``<input>_refined2d.pkl`` (same conventions as refineArcX) and
     returns its path. See module docstring for the algorithm and QA-record
-    semantics. The default pipeline never calls this: it is opt-in via
-    ``refine_arc_method = 2d``.
+    semantics. This is the pipeline's default refinement (``refine_arc_method = 2d``,
+    with the night's arcs as ``line_source``); ``perfiber`` (Arc.arcLlamas.refineArcX)
+    remains available.
 
     line_source (dict, optional): ``{channel: extraction pickle path or dict}``
         of NIGHT-OF arc exposures (e.g. the afternoon ThAr set, extracted with
@@ -387,6 +416,10 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
         packaged arc's, so multi-pixel epoch offsets cannot defeat pass-1
         matching. Without line_source, centroids come from the reference
         pickle's own (reference-epoch) spectra.
+    camera_max_rms (float or None): with a line_source, a camera whose pooled
+        arc-line residual rms exceeds this (px) is reverted to the reference
+        solution, provided that solution fits the same night-arc lines better on
+        at least ``camera_min_coverage`` as many lines. None disables the gate.
     """
     # Accept either a pickle path or an already-loaded arcdict. The dict form
     # (operated on in place, returned instead of saved) lets callers run many
@@ -500,6 +533,7 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
             t0 = time.time()
 
             orig_xshift = arcspec[fits_ext].xshift.copy()
+            orig_wave = arcspec[fits_ext].wave.copy()
             counts = arcspec[fits_ext].counts
 
             # Placeholder / unusable extension guards
@@ -648,6 +682,8 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
 
             # ---- Stage C: per-fibre perturbation + assembly ----
             n_perturb = n_surface_only = n_nomatch = n_revert = 0
+            cam_resid = []          # pooled arc-line residuals of the new solution
+            cam_qa = []             # QA records held back until the camera gate passes
             for i in range(nfibers):
                 surf_i = surf.eval(x, x2=np.full(naxis1, fc[i]))
                 matches = fiber_matches[i]
@@ -688,21 +724,51 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
 
                 if not _monotonic(new_xshift):
                     n_revert += 1
-                    _qa(channel, bench, side, i, 'fallback_monotonic',
-                        n_detected=n_det, n_matched=n_m, mode=mode)
+                    cam_qa.append((i, 'fallback_monotonic',
+                                   dict(n_detected=n_det, n_matched=n_m, mode=mode)))
                     continue  # leave orig xshift/wave on this fibre
 
                 arcspec[fits_ext].xshift[i, :] = new_xshift
                 arcspec[fits_ext].wave[i, :] = wv_fit.eval(new_xshift)
 
                 if resid is not None:
-                    _qa(channel, bench, side, i, 'refined',
-                        n_detected=n_det, n_matched=n_m,
-                        pixels=pixels, resid_pix=resid, mode=mode)
+                    cam_resid.append(np.asarray(resid, dtype=float))
+                    cam_qa.append((i, 'refined',
+                                   dict(n_detected=n_det, n_matched=n_m,
+                                        pixels=pixels, resid_pix=resid, mode=mode)))
                 else:
                     n_nomatch += 1
-                    _qa(channel, bench, side, i, 'surface_no_matches',
-                        n_detected=n_det, mode='surface_only')
+                    cam_qa.append((i, 'surface_no_matches',
+                                   dict(n_detected=n_det, mode='surface_only')))
+
+            # ---- Camera quality gate: fall back to the reference solution ----
+            # A camera whose night-arc fit is poor (e.g. a wrong epoch bootstrap
+            # leading to misidentified lines) is reverted to the reference arc's
+            # xshift/wave, but only if that solution fits the same night-arc lines
+            # better with comparable line coverage: a reference solution offset by
+            # more than the match window would otherwise look good on the few lines
+            # it still matches.
+            new_rms, new_n = _pooled_rms(cam_resid)
+            if (src_dict is not None and camera_max_rms is not None
+                    and np.isfinite(new_rms) and new_rms > camera_max_rms):
+                ref_rms, ref_n = _reference_fit_rms(detections, orig_xshift, identity,
+                                                    ref_line_xshift, x, match_tol_pass2)
+                if (np.isfinite(ref_rms) and ref_rms < new_rms
+                        and ref_n >= camera_min_coverage * new_n):
+                    arcspec[fits_ext].xshift[:, :] = orig_xshift
+                    arcspec[fits_ext].wave[:, :] = orig_wave
+                    print(f"  {cam}: night-arc fit rms {new_rms:.2f}px > {camera_max_rms:.2f}px; "
+                          f"reference solution fits the night arc better "
+                          f"({ref_rms:.2f}px on {ref_n} lines vs {new_n}) — "
+                          f"camera REVERTED to the reference arc solution")
+                    for i in range(nfibers):
+                        _qa(channel, bench, side, i, 'fallback_camera_rms')
+                    continue
+                print(f"  {cam}: night-arc fit rms {new_rms:.2f}px > {camera_max_rms:.2f}px, "
+                      f"but the reference solution is not better ({ref_rms:.2f}px on "
+                      f"{ref_n} lines vs {new_n}) — keeping the night-arc solution")
+            for i, status, kw in cam_qa:
+                _qa(channel, bench, side, i, status, **kw)
 
             n_identity_rescued = int(identity.sum())
             print(f"  {cam}: surface fit on {n_pass2 or n_pass1} samples "

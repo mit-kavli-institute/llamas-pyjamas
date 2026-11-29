@@ -3192,7 +3192,9 @@ def main(config_path):
                 refine_channels = [c.strip() for c in refine_channels.split(',')]
             ch_label = ','.join(refine_channels) if refine_channels else 'all'
             arc_qa_records = [] if wavelength_qa else None
-            refine_method = str(config.get('refine_arc_method', 'perfiber')).strip().lower()
+            # 2d on the night's arcs is the default: the packaged reference arc can be
+            # several px off a camera's current state (blue 4A, 2026-10-01).
+            refine_method = str(config.get('refine_arc_method', '2d')).strip().lower()
             if refine_method == '2d':
                 from llamas_pyjamas.Arc.arcSurface import refineArcX2D
 
@@ -3259,7 +3261,12 @@ def main(config_path):
                     perturb_shrink_lines=float(config.get('arc_perturb_shrink_lines', 5)),
                     use_unidentified_peaks=bool(config.get('arc_use_unidentified_peaks', True)),
                     blend_min_sep=float(config.get('arc_catalog_min_sep', 8)),
-                    line_source=line_source)
+                    line_source=line_source,
+                    # A camera whose night-arc fit is worse than this (px) falls back
+                    # to the reference arc solution when that fits the night arc better.
+                    camera_max_rms=(None if str(config.get('arc_2d_max_rms', 1.0)).lower()
+                                    in ('none', 'off', '0') else
+                                    float(config.get('arc_2d_max_rms', 1.0))))
             else:
                 from llamas_pyjamas.Arc.arcLlamas import refineArcX
                 print(f"Refining arc xshift with sub-pixel centroiding (channels: {ch_label})...")

@@ -203,14 +203,23 @@ refine_arc = true               # [standard setup] per-fibre xshift refinement
 # refine_arc_channels = red,green,blue
 #
 # Method:
-#   perfiber (default) - independent per-fibre cubic on the identified arc lines.
-#   2d                 - 2D Legendre surface xshift(x, fibre) per camera fitted to
-#                        all arc peaks, plus a small per-fibre perturbation.
-# refine_arc_method = 2d
+#   2d (default)  - 2D Legendre surface xshift(x, fibre) per camera fitted to all arc
+#                   peaks, plus a small per-fibre perturbation, measured on the night's
+#                   own arcs (below).
+#   perfiber      - independent per-fibre cubic on the PACKAGED reference arc's lines
+#                   (July 2026). It cannot follow changes since then: on 2026-10-01 blue
+#                   4A's solution was tilted by +6.3 -> -6.1 A along the slit, leaving
+#                   sky residual arcs in that camera.
+refine_arc_method = 2d
 #
 # 2d method: measure line centroids on the same-night arcs ({red,green,blue}_arc_file)
-# rather than the packaged reference arc, which can be offset by a few px.
-# refine_arc_use_night_arcs = true
+# rather than the packaged reference arc (default true).
+refine_arc_use_night_arcs = true
+#
+# A camera whose night-arc fit rms exceeds this (px) falls back to the reference arc
+# solution, if that fits the same night-arc lines better (default 1.0; none disables).
+# Red 4A, whose arc lines fit at ~1.2-1.4 px either way, falls back on 2026-10-01.
+# arc_2d_max_rms = 1.0
 #
 # 2d-method tuning (defaults shown; all optional):
 # arc_surface_order_x = 3          # Legendre order along dispersion (x)
