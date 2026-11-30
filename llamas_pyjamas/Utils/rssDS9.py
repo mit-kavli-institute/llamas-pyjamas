@@ -215,8 +215,10 @@ def display(frames: List[RSSFrame], target: str = 'ds9', scale: str = 'zscale',
     ds9 = DS9(target)
     if not ds9.is_alive():
         raise DS9Error(f'No DS9 is answering on XPA target {target!r}. Start DS9 and retry.')
+    # After 'delete all frames' DS9 has no frame, and a load would silently do nothing.
+    has_frame = bool(ds9.get('frame active').split())
     for i, f in enumerate(frames):
-        if i > 0 or new_frame:
+        if i > 0 or new_frame or not has_frame:
             ds9.set('frame new')
         hdu = fits.PrimaryHDU(data=f.data.astype(np.float32), header=None)
         for key in ('OBJECT', 'CHANNEL', 'EXPTIME', 'DATE-OBS'):
