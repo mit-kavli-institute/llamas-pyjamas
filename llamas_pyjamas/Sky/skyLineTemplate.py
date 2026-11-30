@@ -27,15 +27,28 @@ N_SLITBIN = 8                          # slit-position bins per camera
 OFF = np.round(np.arange(-6.0, 6.0001, 0.3), 4)   # offset-from-line-centre grid (xshift px), 41 pts
 AMP_FLOOR = 200.0                      # min line amplitude (counts) to contribute a profile
 PAD_PIX = 12                           # native-pixel half-window around each line
-# isolated bright singlets used to calibrate the LSF shape (avoid blends/doublets, e.g. NaD)
+SEARCH_PIX = 3                         # the profile is centred on the sky-line peak within this
+# Isolated bright singlets used to calibrate the LSF shape (avoid blends/doublets, e.g. NaD). The
+# wavelengths only LOCATE a line: each profile is centred on the sky-line peak, as refine_fibre does
+# when it applies the template, so an air/vacuum or velocity offset of a pixel or two does not matter.
 LINES_BY_CHANNEL = {"green": [5577.34, 6300.30], "red": [], "blue": []}
 
 
 def _line_profile(w, c, sr, x, lam):
-    """Normalised Phase-A residual profile of one line on the OFF grid (or None)."""
+    """Normalised Phase-A residual profile of one line on the OFF grid (or None).
+
+    Centred on the peak of the refined sky ``sr`` near ``lam`` (the reference point refine_fibre uses
+    when it applies the template), not on the pixel nearest ``lam``.
+    """
     if not (np.nanmin(w) < lam < np.nanmax(w)):
         return None
-    pix = int(np.argmin(np.abs(w - lam)))
+    near = int(np.argmin(np.abs(w - lam)))
+    s0, s1 = max(0, near - SEARCH_PIX), min(w.size, near + SEARCH_PIX + 1)
+    if not np.all(np.isfinite(sr[s0:s1])):
+        return None
+    pix = s0 + int(np.argmax(sr[s0:s1]))
+    if pix in (s0, s1 - 1) and 0 < s0 and s1 < w.size:
+        return None                                         # peak not inside the search window
     lo = max(0, pix - PAD_PIX); hi = min(w.size, pix + PAD_PIX + 1)
     sl = slice(lo, hi); xr = np.arange(hi - lo, dtype=float)
     sky = sr[sl]; cc = c[sl]; xsh = x[sl]
@@ -52,14 +65,15 @@ def _line_profile(w, c, sr, x, lam):
     return np.interp(OFF, xsh - x0, resid / amp, left=np.nan, right=np.nan)
 
 
-def build_line_template(pkl_files, channel="green"):
+def build_line_template(pkl_files, channel="green", lines=None):
     """Build the per-(camera, slit-bin) LSF-residual template from a list of sky1d pkls.
 
+    ``lines`` (wavelengths, A) overrides :data:`LINES_BY_CHANNEL` for the channel.
     Returns ``(templates, off, diag)`` where ``templates`` maps benchside -> ``(N_SLITBIN, len(OFF))``
     (normalised residual / line amp), ``off`` is :data:`OFF`, and ``diag`` carries per-camera counts.
     """
     from llamas_pyjamas.Extract.extractLlamas import ExtractLlamas
-    lines = LINES_BY_CHANNEL.get(channel, [])
+    lines = list(lines) if lines is not None else LINES_BY_CHANNEL.get(channel, [])
     if not lines:
         logger.warning("skyLineTemplate: no calibration lines defined for channel %r", channel)
     stacks = defaultdict(lambda: [[] for _ in range(N_SLITBIN)])
