@@ -30,12 +30,25 @@ Tutorial videos for how to reduce your data can be found here:
 
 **https://mit-kavli.box.com/s/75ffu9mx6d03wnf791hop71y6tl9g0bf**
 
+## Version 1.0.1 release
+The current release is **v1.0.1** (November 2026), an update to the version 1.0 release of August 2026. It improves flat fielding, extraction and cosmic-ray handling, and adds several new features.
 
-## Version 1.0 release
+To get the full benefit, particularly from the improved fibre flat, we recommend re-running your reductions with v1.0.1. **Please use the new mastercalib traces to do so:** **https://mit-kavli.box.com/s/bl4hlknci5rvhfbiyzqmsidowwwfsoqf**
 
-We have now officially released **version 1.0** of the LLAMAS data reduction pipeline. 
+To update an existing installation:
 
-Older data (e.g. earlier commissioning runs) may require additional processing steps —see the notes below, or contact us directly.
+```bash
+git pull
+git checkout main   # optional: pin to the release
+```
+
+<details>
+  <summary>Notes for v1.0.0 users</summary>
+
+  - When you re-run a night that was reduced with v1.0.0, the pipeline will ask you to set `clobber = true` (or choose a new output folder), so that products from the two versions are never mixed.
+  - Rebuild sensitivity functions from standards reduced with v1.0.1. The pipeline checks this for you.
+  - Horne optimal extraction is now the default. To keep the previous behaviour, set `extraction_method = boxcar` in your config.
+</details>
 
 **If you are reducing data from the Nov/Dec 2024 commissioning run, please contact me directly at slhughes@mit.edu for additional support to reduce your observations**
 <details>
