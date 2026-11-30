@@ -475,6 +475,18 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
 
         sel_idx = np.where(sel_mask)[0]
 
+        # Record the sky fibres on each extraction object (rows of its counts), so later
+        # steps such as the LSF-template builder can use sky only. Only when the sky comes
+        # from the science frame itself (a separate sky frame's fibres are not saved with it).
+        for i in (sel_idx if sky is science else []):
+            obj = sky[extension[i]]
+            nrow = np.asarray(obj.counts).shape[0]
+            m = getattr(obj, 'sky_fibre_mask', None)
+            if m is None or len(m) != nrow:
+                m = np.zeros(nrow, bool)
+            m[fiber[i]] = True
+            obj.sky_fibre_mask = m
+
         # A fit from only 1-2 faint fibres gives a near-zero, unreliable sky;
         # defer to the channel-global fallback, which pools the whole colour.
         MIN_CAMERA_SKY_FIBRES = 3
