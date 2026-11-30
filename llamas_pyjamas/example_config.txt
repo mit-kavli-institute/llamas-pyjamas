@@ -323,8 +323,13 @@ sky_empirical_2d = false              # master switch for the empirical 2D sky b
 # --- pkl-domain (xshift) OH sky-line refinement (Sky/skyLineRefine.py) ---
 sky_line_refine = true                # [standard setup] per-line OH refinement in the xshift domain;
 #                                     # when true the RSS-domain OH scaling is skipped.
-# sky_line_template = /path/to/calib/line_template_{channel}.fits   # optional per-camera
-#                                     # LSF-residual template ({channel} -> green/red/blue).
+# sky_line_template = auto            # optional per-camera LSF-residual template:
+#                                     #   auto -> the packaged template (LUT/sky_line_templates/)
+#                                     #           nearest the frame's date, same extraction method;
+#                                     #   or a path, /path/to/line_template_{channel}.fits
+#                                     #           ({channel} -> green/red/blue), e.g. one you built with
+#                                     #           python -m llamas_pyjamas.Sky.skyLineTemplate build.
+#                                     # The file used is recorded in SKYLTMPG / SKYLTMPR / SKYLTMPB.
 # sky_skip_oh_scale =                 # override: skip the RSS-domain OH scaling (defaults to sky_line_refine)
 
 # Advanced sky-subtraction framework on the *_FF.fits files (source masking, OH scaling,

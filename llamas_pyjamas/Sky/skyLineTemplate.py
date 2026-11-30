@@ -211,6 +211,73 @@ def load_template(path, channel="green"):
 
 
 # ---------------------------------------------------------------------------
+# Packaged templates and ``sky_line_template = auto``
+# ---------------------------------------------------------------------------
+
+#: Templates shipped with the pipeline, ``line_template_{channel}_{YYYY-MM}.fits``.
+PACKAGED_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "LUT", "sky_line_templates")
+MAX_AGE_DAYS = 183        # warn when the nearest packaged template is further than this from the frame
+
+
+def _day(s):
+    """Days since 1970 of an ISO date/time string (only the date part is used); None if unparseable."""
+    import datetime
+    try:
+        return (datetime.date.fromisoformat(str(s).strip()[:10]) - datetime.date(1970, 1, 1)).days
+    except ValueError:
+        return None
+
+
+def packaged_templates(channel, directory=None):
+    """The packaged templates of one channel: list of dicts with ``path``, ``day0``, ``day1``, ``extmeth``."""
+    import glob
+    out = []
+    for p in sorted(glob.glob(os.path.join(directory or PACKAGED_DIR, f"line_template_{channel}_*.fits"))):
+        try:
+            h0 = fits.getheader(p, 0)
+        except OSError as exc:
+            logger.warning("skyLineTemplate: cannot read packaged template %s (%s)", p, exc)
+            continue
+        d0, d1 = _day(h0.get("TDATE0")), _day(h0.get("TDATE1"))
+        if d0 is None or d1 is None:
+            continue
+        out.append({"path": p, "day0": d0, "day1": d1,
+                    "extmeth": str(h0.get("EXTMETH", "unknown")).strip().lower()})
+    return out
+
+
+def select_packaged_template(channel, date_obs, extmeth=None, directory=None):
+    """Pick the packaged template for a frame: same extraction method if one exists, then the nearest
+    in date (zero inside a template's date range). Returns ``(path or None, [warnings])``."""
+    cands = packaged_templates(channel, directory)
+    if not cands:
+        return None, []
+    warns = []
+    meth = str(extmeth).strip().lower() if extmeth else None
+    if meth == "optimal":
+        meth = "horne"
+    if meth:
+        same = [c for c in cands if c["extmeth"] == meth]
+        if same:
+            cands = same
+        else:
+            warns.append(f"no packaged {channel} template for extraction method '{meth}' "
+                         f"(have {sorted({c['extmeth'] for c in cands})})")
+    day = _day(date_obs)
+    if day is None:
+        best = max(cands, key=lambda c: c["day1"])          # no date: the most recent
+        warns.append(f"frame has no usable DATE-OBS; using the newest {channel} template")
+        return best["path"], warns
+    dist = [max(c["day0"] - day, day - c["day1"], 0) for c in cands]
+    i = int(np.argmin(dist))
+    if dist[i] > MAX_AGE_DAYS:
+        warns.append(f"nearest packaged {channel} template {os.path.basename(cands[i]['path'])} is "
+                     f"{dist[i]} days from the frame; consider building one for this run")
+    return cands[i]["path"], warns
+
+
+# ---------------------------------------------------------------------------
 # Building a template for a run, with held-out validation
 # ---------------------------------------------------------------------------
 

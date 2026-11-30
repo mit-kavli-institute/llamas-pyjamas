@@ -8,9 +8,10 @@ import unittest
 import numpy as np
 from astropy.io import fits
 
-from llamas_pyjamas.Sky.skyLineTemplate import (N_SLITBIN, OFF, _sky_rows, at_line_residual,
-                                                load_template, save_template,
-                                                templates_from_profiles)
+from llamas_pyjamas.Sky.skyLineRefine import _load_channel_templates, _template_paths
+from llamas_pyjamas.Sky.skyLineTemplate import (N_SLITBIN, OFF, PACKAGED_DIR, _sky_rows,
+                                                at_line_residual, load_template, save_template,
+                                                select_packaged_template, templates_from_profiles)
 
 
 def _ext(nf=20, nx=200, peak=100.0, amp=2000.0, resid=0.0):
@@ -65,6 +66,62 @@ class TestProvenance(unittest.TestCase):
             t2, o2 = load_template(p, 'green')
             np.testing.assert_allclose(t2['1A'], T['1A'], rtol=1e-6)
             np.testing.assert_allclose(o2, OFF, atol=1e-9)
+
+
+
+def _write_template(d, channel, tag, date0, date1, extmeth):
+    stacks = {'1A': [[np.full(OFF.size, 0.01)] for _ in range(N_SLITBIN)]}
+    T, off, diag = templates_from_profiles(stacks, channel)
+    p = os.path.join(d, f'line_template_{channel}_{tag}.fits')
+    save_template(p, T, off, channel, diag, {'dates': [date0, date1], 'extmeth': extmeth})
+    return p
+
+
+class TestAutoSelection(unittest.TestCase):
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(); d = self.tmp.name
+        self.oct = _write_template(d, 'red', '2026-10', '2026-10-01', '2026-10-02', 'horne')
+        self.mar = _write_template(d, 'red', '2027-03', '2027-03-10', '2027-03-12', 'horne')
+        self.box = _write_template(d, 'red', '2027-02', '2027-02-01', '2027-02-01', 'boxcar')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_nearest_date_same_method(self):
+        d = self.tmp.name
+        self.assertEqual(select_packaged_template('red', '2026-10-02', 'horne', d), (self.oct, []))
+        self.assertEqual(select_packaged_template('red', '2027-02-20T03:00:00', 'horne', d)[0], self.mar)
+        self.assertEqual(select_packaged_template('red', '2027-02-01', 'boxcar', d)[0], self.box)
+        self.assertEqual(select_packaged_template('red', '2026-12-01', 'optimal', d)[0], self.oct)
+
+    def test_warnings(self):
+        d = self.tmp.name
+        p, w = select_packaged_template('red', '2026-10-02', 'legacy', d)
+        self.assertEqual(p, self.oct); self.assertIn('extraction method', w[0])
+        p, w = select_packaged_template('red', '2028-06-01', 'horne', d)
+        self.assertEqual(p, self.mar); self.assertIn('days from the frame', w[0])
+        self.assertEqual(select_packaged_template('green', '2026-10-02', 'horne', d), (None, []))
+
+    def test_paths_from_config(self):
+        self.assertEqual(_template_paths('/x/t_{channel}.fits')['red'], '/x/t_red.fits')
+        self.assertEqual(_template_paths('/x/t.fits')['green'], '/x/t.fits')
+
+
+class TestPackaged(unittest.TestCase):
+
+    def test_october_templates_resolve(self):
+        hdr = {'DATE-OBS': '2026-10-02', 'EXTMETH': 'horne'}
+        paths = _template_paths('auto', hdr)
+        self.assertEqual(sorted(paths), ['green', 'red'])
+        for chan in ('green', 'red'):
+            self.assertEqual(os.path.dirname(paths[chan]), PACKAGED_DIR)
+            self.assertTrue(paths[chan].endswith(f'line_template_{chan}_2026-10.fits'))
+        T, off, used = _load_channel_templates({'sky_line_template': 'auto'}, hdr)
+        self.assertEqual(sorted(T), ['green', 'red']); self.assertEqual(len(T['red']), 8)
+        self.assertEqual(T['red']['1A'].shape, (N_SLITBIN, OFF.size))
+        self.assertEqual(used, paths)
+        self.assertEqual(_load_channel_templates({}, hdr), (None, None, {}))
 
 
 if __name__ == '__main__':
