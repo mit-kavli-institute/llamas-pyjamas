@@ -124,7 +124,7 @@ def _stripe_stats(img, mask):
 def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                        trace_dir=None, mastercalib_trace_dir=None,
                        edge_bias=None, suffix='_bias_corrected',
-                       dark=None, dark_note=''):
+                       dark=None, dark_note='', noise_dark=None, noise_scale=None):
     """Write a bias-corrected copy of ``fits_file`` (master bias, dark, edge DC).
 
     This must be the FIRST data operation applied to any raw frame (science,
@@ -156,6 +156,10 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
         Why there is no dark, stamped in DARKWHY when ``dark`` is None. With a dark,
         a note starting 'scaled' (from ``darkLlamas.match_dark``) marks a dark of a
         different exposure scaled to the frame; DARKMTCH records which.
+    noise_dark, noise_scale : darkLlamas.MasterDark and float, optional
+        For a frame with no dark subtracted: a master dark (x ``noise_scale``) whose
+        shot noise extraction adds to the errors. Only recorded here (DVARFILE, DVARID,
+        DVARSCL); nothing is subtracted.
 
     Returns
     -------
@@ -297,6 +301,11 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
             if dark is None:
                 header['DARKSUB'] = (False, 'No dark subtracted (see DARKWHY)')
                 header['DARKWHY'] = (dark_note or 'no matched dark', 'Why no dark')
+                if noise_dark is not None and noise_scale is not None:
+                    header['DVARFILE'] = (os.path.abspath(noise_dark.path),
+                                          'Master dark for the error dark noise')
+                    header['DVARID'] = (noise_dark.darkid, 'Its identity (not subtracted)')
+                    header['DVARSCL'] = (float(noise_scale), 'Its scale to this exposure')
             else:
                 dark_data, info = load_master_dark_camera(dark.path, header,
                                                           darkid=dark.darkid, mode=frame_mode)

@@ -60,7 +60,8 @@ from llamas_pyjamas.Bias.biasFirst import (bias_correct_frame, dark_summary, exp
 from llamas_pyjamas.Bias.biasFirstResume import CALIBRATION_ROLES, is_product_of, redo_stale_frames
 from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_MIN_EXPTIME_FRAC, DEFAULT_TOLERANCE,
                                             build_master_dark, check_dark_files,
-                                            dark_match_kind, group_darks, match_dark)
+                                            dark_match_kind, group_darks, match_dark,
+                                            noise_dark)
 from llamas_pyjamas.Masking.cosmicLlamas import (copy_cosmic_ray_stamps, cosmic_ray_id,
                                                  cosmic_ray_settings, describe_settings)
 from llamas_pyjamas.Cube.crr_cube_constructor import CRRCubeConstructor, CRRCubeConfig
@@ -2516,6 +2517,39 @@ def describe_redo(summary):
             f"{summary['moved']} old files and folders moved to {where}")
 
 
+def prepare_noise_darks(config, frame_dark, slow_bias, fast_bias, output_dir, qa_dir):
+    """For frames that get no dark subtracted, a master dark whose rate sets their dark noise.
+
+    The edge DC removes such a frame's dark level, but not its shot noise, which on
+    long exposures can exceed the sky's in blue. Returns ``{raw path: (MasterDark,
+    scale)}`` for the frames that have darks of their read mode; the master is the
+    longest of those (see ``darkLlamas.noise_dark``), built or reused like the others.
+    """
+    targets = [f for f, (m, _s, note) in frame_dark.items()
+               if m is None and note not in ('calibration frame', 'no darks listed')]
+    darks = config.get('dark_files') or []
+    if not targets or not darks:
+        return {}
+    groups = group_darks(darks)
+    masters, out = {}, {}
+    for f in targets:
+        group, scale = noise_dark(fits.getheader(f, 0), groups)
+        if group is None:
+            print(f"  {os.path.basename(f)}: no dark of its read mode; its dark noise is "
+                  f"not in the errors")
+            continue
+        key = (group.mode, group.rexptime)
+        if key not in masters:
+            bias_path = resolve_master_bias_file(fits.getheader(group.files[0], 0),
+                                                 slow_bias, fast_bias)
+            masters[key] = build_master_dark(group, bias_path,
+                                             os.path.join(output_dir, 'darks'), qa_dir)
+        out[f] = (masters[key], scale)
+        print(f"  {os.path.basename(f)}: dark noise in the errors from the {group.label} "
+              f"master dark x{scale:.3f} (not subtracted)")
+    return out
+
+
 def dark_report_row(frame_dark, frame_roles, corrected):
     """One line on the dark subtraction, for the end-of-run report.
 
@@ -3004,6 +3038,8 @@ def main(config_path):
     frame_roles = bias_first_frames(config)
     frame_dark = prepare_master_darks(config, frame_roles, slow_bias_file, fast_bias_file,
                                       output_dir, config['qa_output_dir'])
+    frame_noise_dark = prepare_noise_darks(config, frame_dark, slow_bias_file, fast_bias_file,
+                                           output_dir, config['qa_output_dir'])
     if remove_cosmic_rays and cr_settings['red']['enabled']:
         _no_dark = [os.path.basename(f) for f, r in frame_roles.items()
                     if r not in CALIBRATION_ROLES and frame_dark[f][0] is None]
@@ -3072,12 +3108,14 @@ def main(config_path):
             bias_corrected_of[path] = _expected
             return _expected
         _dark, _scale, _note = frame_dark.get(path, (None, None, 'calibration frame'))
+        _ndark, _nscale = frame_noise_dark.get(path, (None, None))
         bias_corrected_of[path] = bias_correct_frame(
             path, _bias_corr_dir,
             slow_bias=slow_bias_file, fast_bias=fast_bias_file,
             trace_dir=config.get('trace_output_dir'),
             mastercalib_trace_dir=CALIB_DIR,
-            edge_bias=edge_bias_cfg, dark=_dark, dark_note=_note)
+            edge_bias=edge_bias_cfg, dark=_dark, dark_note=_note,
+            noise_dark=_ndark, noise_scale=_nscale)
         return bias_corrected_of[path]
 
     # Calibration frames (single-path keys)

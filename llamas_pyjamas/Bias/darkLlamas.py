@@ -233,6 +233,25 @@ def match_dark(header, groups, tolerance=DEFAULT_TOLERANCE,
     return group, scale, f'scaled {group.label} dark x{scale:.3f}'
 
 
+def noise_dark(header, groups):
+    """A dark group whose RATE sets the dark noise of a frame with no dark subtracted.
+
+    Without a matched or scaled dark the edge DC removes the dark's level, but its shot
+    noise stays in the data. Its size comes from a master dark of the frame's read
+    mode scaled to the frame's exposure; the longest such dark has the best-measured
+    rate. Only the noise is used, so the scale is not limited as in :func:`match_dark`.
+    Returns ``(group, scale)``, or ``(None, None)`` when no dark has the read mode.
+    """
+    mode = read_mode(header)
+    if requested_exptime(header) is None:
+        return None, None
+    same_mode = [g for g in groups if g.mode == mode]
+    if not same_mode:
+        return None, None
+    group = max(same_mode, key=lambda g: (g.rexptime, len(g.files)))
+    return group, dark_scale(header, group.dexptime, group.rexptime)
+
+
 def dark_match_kind(header, group, tolerance=DEFAULT_TOLERANCE):
     """'matched' if `group`'s exposure is within `tolerance` of the frame's, else 'scaled'."""
     texp = requested_exptime(header)

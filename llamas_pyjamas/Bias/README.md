@@ -81,7 +81,7 @@ button in `Utils/reduxSetupGUI`.
   - The master dark is darks minus master bias, so it carries the darks' bias state; at
     scale s, (s − 1) × that offset is left behind. The edge-bias step that follows removes it.
 - A frame with no dark is reduced with the bias and edge DC only, and the end-of-run
-  report says so.
+  report says so. Its errors still get the dark's shot noise (see **Errors**).
 
 **Master dark** (`darkLlamas.build_master_dark`). Per camera, the dark frames are combined,
 then the **same** master-bias extension that bias-first subtracts is removed.
@@ -140,6 +140,14 @@ cross-check:
   On 4B blue at 1350 s this roughly doubles the error. The dark's shot noise was already
   missing before the dark existed, because the edge-DC constant removed the dark from the
   counts without its noise.
+- **Frames with no dark subtracted** still carry the dark's shot noise, since the edge DC
+  removes only its level. `reduce.prepare_noise_darks` picks the longest master dark of the
+  frame's read mode (`darkLlamas.noise_dark`), scales it to the exposure, and bias-first
+  records it as `DVARFILE`/`DVARID`/`DVARSCL` without subtracting anything. Extraction then adds
+  `S/g` (the master's own noise does not enter, since it is not subtracted). This matters: on
+  2026-10-01 the dark was 13-104 e-/pixel in 1800 s (10-40x the lab rate) and, unsubtracted,
+  left the blue errors 1.5-2.4x too small. With the edge DC off the dark stays in the counts
+  and their photon term covers it, so nothing is added.
 
 ## Keywords
 
@@ -156,6 +164,7 @@ cross-check:
 | Extension | `EDGEBOT`, `EDGETOP`, `EDGEYB`, `EDGEYT`, `EDGESLP` | Linear mode: bottom/top stripe levels and rows, and top minus bottom (DN) |
 | Extension | `EDGEBLK`, `EDGECURV` | Unlit-block curvature: block columns (pipeline x) and its peak to peak (DN) |
 | Extension | `DARKMTCH` | `matched` or `scaled` dark |
+| Extension | `DVARFILE`, `DVARID`, `DVARSCL` | No dark subtracted: master dark (and scale) whose shot noise goes in the errors |
 | Extension (extraction) | `DARKVAR` | Whether the dark's noise reached the errors |
 
 ## Resuming

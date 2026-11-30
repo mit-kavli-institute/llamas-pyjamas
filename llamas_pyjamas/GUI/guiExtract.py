@@ -569,6 +569,25 @@ def process_trace(hdu_data, header, trace_file, hdu_index, method='optimal', use
                 logger.warning(f"{bench}{side} {color}: master dark unavailable at extraction "
                                f"({reason}); its noise is not in the errors")
                 header['DARKVAR'] = (False, 'Master dark noise NOT in the errors')
+        # No dark subtracted: the edge DC took out the dark's level, not its shot noise.
+        # A master dark of the read mode scaled to this exposure gives its size (noise
+        # only, so the master's own noise does not enter: dark_noise stays 0). With the
+        # edge DC off the dark is still in the counts and their photon term covers it.
+        var_dark = None
+        if not header.get('DARKSUB', False) and header.get('DVARFILE'):
+            if str(header.get('EDGESRC', '')) in ('', 'disabled'):
+                header['DARKVAR'] = (False, 'Dark left in the counts (no edge DC)')
+            else:
+                vd, info = load_master_dark_camera(header.get('DVARFILE'), header,
+                                                   darkid=header.get('DVARID'))
+                if vd is not None and vd.shape == bias_subtracted_data.shape:
+                    var_dark = float(header.get('DVARSCL', 1.0)) * vd
+                    header['DARKVAR'] = (True, 'Dark shot noise (master rate) in the errors')
+                else:
+                    reason = info['reason'] if vd is None else f'shape {vd.shape}'
+                    logger.warning(f"{bench}{side} {color}: dark for the error model "
+                                   f"unavailable ({reason}); dark noise not in the errors")
+                    header['DARKVAR'] = (False, 'Dark noise NOT in the errors')
 
         # Cosmic ray removal (after bias subtraction, before extraction), for the
         # channels and thresholds in ``cosmic_rays`` (package defaults when None).
@@ -602,7 +621,8 @@ def process_trace(hdu_data, header, trace_file, hdu_index, method='optimal', use
         # cleaned image equals the original; inside it the pixels are missing data, so
         # L.A.Cosmic's replacement values never enter a measurement.
         extraction = ExtractLlamas(tracer, bias_subtracted_data, header, method=method,
-                                   dark=dark_img, dark_noise=dark_noise, cr_mask=cr_mask)
+                                   dark=dark_img if dark_img is not None else var_dark,
+                                   dark_noise=dark_noise, cr_mask=cr_mask)
         if cr_mask is not None:
             dq = extraction.dq
             header['CRNMISS'] = (int(((dq & MASK_CR_MISSING) != 0).sum()),
