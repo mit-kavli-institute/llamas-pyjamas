@@ -99,6 +99,10 @@ edge_bias_mode = linear
 # cameras listed in edge_bias_block_nodark. Calibration frames never use it. See Bias/README.md.
 edge_bias_block = true
 edge_bias_block_nodark = green1A
+# Second pass (default true): once the night's traces exist, redo bias-first on frames whose
+# stripe mask came from the master traces (or an earlier run's traces), before the flat
+# products are built. Makes a fresh run match a re-run. See Bias/README.md.
+bias_first_night_traces = true
 # Minimum distance (px) from any fibre for a pixel to count as unilluminated (default 20).
 edge_bias_min_distance = 20
 # Minimum unilluminated pixels needed, else the extension is skipped (default 500).

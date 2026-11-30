@@ -54,7 +54,28 @@ frame.
    - After a matched dark, it is a residual of about ±1 DN. It still removes any drift of the
      bias since the darks were taken, plus the constant a scaled dark leaves behind.
 
-Flats, arcs and twilights are short and never get a dark; they have steps 1 and 3 only.
+4. **Second pass with the night's traces** (`bias_first_night_traces = true`, default). The
+   stripe mask needs the fibre positions, but bias-first runs before the night's traces
+   exist, so on a fresh run it uses the master traces (`EDGETRC = mastercalib`). Where those
+   do not line up with the night's fibres, the stripes take in fibre light. On 2026-10-01
+   this moved the lamp and sky flats of blue 1A, 1B, 4A and red 1B by 30–100 DN, which reached
+   the pixel maps and the fibre flat; blue's flat quality was 1.89% with night traces vs 2.12%
+   with master traces. A re-run found the previous run's night traces on disk and got the
+   better answer, so results depended on what was already in the output folder.
+   - After the trace stage, and before any flat product is built, `reduce.py` redoes
+     bias-first on every frame with an extension that used the master traces, or a night
+     trace file other than the current one (`EDGETRID`, the trace file's name and mtime),
+     where a night trace now exists (`biasFirstResume.night_trace_pass`). Tracing itself is
+     not redone: a DC offset of tens of DN barely moves the fitted traces.
+   - On a fresh run only the bias-corrected files are rewritten (about the time of the
+     first pass). On a resumed run, older products of a redone frame are moved to
+     `stale/<timestamp>_traces/` first; for a flat, arc or twilight that is every frame's
+     products and the calibration products except the traces.
+   - The end-of-run report says how many frames were redone and names any camera still on
+     master traces (no night trace for it). Files from before `EDGETRID` existed with
+     `EDGETRC = night` are left alone.
+
+Flats, arcs and twilights are short and never get a dark; they have steps 1, 3 and 4 only.
 Before BFVER 2, the raw frame was corrected directly, which mirrored the bias and the stripe
 mask on green and blue cameras. At that time 17.7% of the blue mask lay on fibres.
 
@@ -161,6 +182,7 @@ cross-check:
 | Extension | `DARKFILE`, `DARKID`, `DARKSCL`, `DARKNCMB`, `DARKMETH`, `DARKLVL` | Dark used, frames combined, method, median DN removed |
 | Extension | `EDGEDC0`, `DARKRES`, `DARKNRAT`, `DARKNLOW`, `DARKFLAG` | Checks above |
 | Extension | `EDGEDC`, `EDGENPIX`, `EDGEDMIN`, `EDGESRC`, `EDGETRC` | Edge DC (mean level subtracted), its mask, and which traces drew it |
+| Extension | `EDGETRID` | The trace file that drew the stripe mask (name:mtime), for the second pass |
 | Extension | `EDGEBOT`, `EDGETOP`, `EDGEYB`, `EDGEYT`, `EDGESLP` | Linear mode: bottom/top stripe levels and rows, and top minus bottom (DN) |
 | Extension | `EDGEBLK`, `EDGECURV` | Unlit-block curvature: block columns (pipeline x) and its peak to peak (DN) |
 | Extension | `DARKMTCH` | `matched` or `scaled` dark |

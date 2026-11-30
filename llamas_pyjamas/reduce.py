@@ -3096,14 +3096,14 @@ def main(config_path):
 
     bias_corrected_of = {}
 
-    def _bias_first(path):
-        """Bias-correct one raw frame (resume-aware); returns the new path."""
+    def _bias_first(path, force=False):
+        """Bias-correct one raw frame (resume-aware unless ``force``); returns the new path."""
         if not path or not os.path.exists(path):
             return path
         _expected = os.path.join(
             _bias_corr_dir,
             os.path.splitext(os.path.basename(path))[0] + '_bias_corrected.fits')
-        if resume and os.path.exists(_expected):
+        if resume and not force and os.path.exists(_expected):
             print(f"RESUME: reusing bias-corrected {os.path.basename(_expected)}")
             bias_corrected_of[path] = _expected
             return _expected
@@ -3290,6 +3290,48 @@ def main(config_path):
         print(f"All pipeline steps will use traces from: {final_trace_dir}")
         print("="*60)
         reporter.report('Traces', trace_report_row(trace_source, validation_results))
+
+        # ── Bias-first second pass with the night's traces ──
+        # Bias-first ran before the night's traces existed, so its stripe mask came from
+        # the master traces (or traces left by an earlier run). Redo those frames now, before
+        # any flat product is built, so a fresh run and a re-run give the same calibration.
+        if str(config.get('bias_first_night_traces', True)).lower() not in ('false', '0', 'no'):
+            from llamas_pyjamas.Bias.biasFirstResume import night_trace_pass
+            from llamas_pyjamas.Bias.biasFirst import night_traces_missing
+
+            def _redo_bias_first(raw):
+                # The trace stage padded the flats to 24 extensions in place; a redone
+                # flat gets the same treatment.
+                _out = _bias_first(raw, force=True)
+                if frame_roles.get(raw) in CALIBRATION_ROLES and _out and os.path.exists(_out):
+                    validate_and_fix_extensions(_out, output_file=None, backup=False)
+                return _out
+            _mask_dir2 = config.get('mask_output_dir') or extraction_path
+            _protected2 = [p for v in config.values() for p in _as_list(v)
+                           if isinstance(p, str) and os.path.isfile(p)
+                           and p not in bias_corrected_of.values()]
+            _redone = night_trace_pass(
+                bias_corrected_of, frame_roles, final_trace_dir,
+                _redo_bias_first,
+                dirs=[output_dir, _bias_corr_dir, extraction_path,
+                      os.path.join(extraction_path, 'masks'), _mask_dir2,
+                      os.path.join(_mask_dir2, 'masks'),
+                      config.get('cube_output_dir') or os.path.join(output_dir, 'cubes'),
+                      config['qa_output_dir']],
+                calib_dirs={'trace_dir': final_trace_dir, 'extraction_dir': extraction_path,
+                            'flat_dir': config.get('flat_field_output_dir',
+                                                   os.path.join(extraction_path, 'flat')),
+                            'qa_dir': config['qa_output_dir']},
+                output_dir=output_dir, protected=_protected2, since=run_start)
+            _left = night_traces_missing(bias_corrected_of, final_trace_dir)
+            _line = (f"redid {len(_redone)} frame(s) with the night's traces"
+                     if _redone else "all frames already used the night's traces")
+            if _left:
+                _line += (f"; still master traces: {', '.join(_left[:6])}"
+                          f"{' ...' if len(_left) > 6 else ''}")
+                logger.warning(f"Bias-first stripe mask from the master traces for {', '.join(_left)}")
+            print(f"Bias-first second pass: {_line}")
+            reporter.report('Bias 2nd pass', _line)
 
         # ── Arc xshift refinement (after trace selection so the 2d
         # method can extract the night's own arc exposures) ──
