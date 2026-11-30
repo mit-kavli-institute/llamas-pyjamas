@@ -9,6 +9,7 @@ import llamas_pyjamas.Arc.arcLlamas as arc
 import llamas_pyjamas.Sky.skySelect as skySelect
 from llamas_pyjamas.QA import plot_ds9
 from llamas_pyjamas.Utils.maskedSums import interp_missing, row_total
+from llamas_pyjamas.Sky.skyThroughput import fibre_throughput
 from llamas_pyjamas.config import OUTPUT_DIR, CALIB_DIR, LUT_DIR
 from pypeit.core.fitting import iterfit, robust_fit
 from pypeit.core.wavecal.wvutils import arc_lines_from_spec
@@ -229,9 +230,8 @@ def _apply_sky_model(sset, xshift_min, xshift_max, sky_hi, sky_lo,
             n_clipped += 1
             skymodel = np.clip(np.nan_to_num(skymodel, nan=0.0, posinf=sky_hi,
                                              neginf=sky_lo), sky_lo, sky_hi)
-        tp = science[extension[i]].relative_throughput[fiber[i]]
-        if not np.isfinite(tp) or tp <= 0:
-            tp = 1.0
+        # The fibre's C(lambda) row when the vector throughput is active, else its scalar.
+        tp = fibre_throughput(science[extension[i]], fiber[i])
         sci = science[extension[i]]
         if residual:
             sci.sky[fiber[i], :] = sci.sky[fiber[i], :] + skymodel * tp
@@ -246,7 +246,8 @@ def _apply_sky_model(sset, xshift_min, xshift_max, sky_hi, sky_lo,
 
 def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_plots=False,
                 selection_method='dimmest', n_sky_fibres=20, sky_map=None,
-                arc_soln=None, bkspace=0.5, residual=False):
+                arc_soln=None, bkspace=0.5, residual=False,
+                fibre_flat=None, fibre_flat_reference=None):
     """
     Create a 1D sky model from the sky extraction.
 
@@ -271,6 +272,13 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
     .sky is assumed to already hold the empirical base sky; the bspline is fit on (counts - .sky)
     and ADDED to .sky, so this stage becomes the b-spline second pass on the empirical residual
     rather than the absolute sky model.
+
+    ``fibre_flat`` (path to ``fibre_flat_corrections.fits``, optional): scale the model to
+    each fibre by its wavelength-dependent fibre-flat correction C_f(lambda) instead of its
+    scalar throughput (see :mod:`llamas_pyjamas.Sky.skyThroughput`), so throughput shape
+    that changes along the slit (the dichroic edges) is modelled. C_f is checked first, and
+    fibres or cameras that fail fall back to the scalar throughput. ``fibre_flat_reference``
+    (optional) is another night's corrections file for the time-stability check.
 
     Returns:
     sky_model (np.ndarray): 1D sky model.
@@ -309,6 +317,23 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
 
     sky = sky_wvcal['extractions']
     sky_metadata = sky_wvcal['metadata']
+
+    # Per-fibre C(lambda) throughput for the model (scalar throughput where unavailable).
+    tp_report = {}
+    if fibre_flat and os.path.exists(fibre_flat):
+        from llamas_pyjamas.Sky.skyThroughput import attach_throughput_vectors, load_corrections
+        corrections = load_corrections(fibre_flat)
+        reference = (load_corrections(fibre_flat_reference)
+                     if fibre_flat_reference and os.path.exists(fibre_flat_reference) else None)
+        if corrections:
+            tp_report = attach_throughput_vectors(science, science_metadata, corrections, reference)
+            if sky is not science:
+                attach_throughput_vectors(sky, sky_metadata, corrections, reference)
+            n_vec = sum(1 for r in tp_report.values() if r['mode'] == 'vector')
+            print(f"Base sky throughput: per-fibre C(lambda) on {n_vec}/{len(tp_report)} cameras "
+                  f"({os.path.basename(fibre_flat)})")
+    elif fibre_flat:
+        logger.warning("skyModel_1d: fibre_flat %s not found; scalar throughput used", fibre_flat)
 
 
 
@@ -469,9 +494,7 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
         sky_fitf = np.array([])   # source-fibre id per point (for coverage trimming)
 
         for i in sel_idx:
-            tp = sky[extension[i]].relative_throughput[fiber[i]]
-            if not np.isfinite(tp) or tp <= 0:
-                tp = 1.0
+            tp = fibre_throughput(sky[extension[i]], fiber[i])
             xr = sky[extension[i]].xshift[fiber[i], :]
             sky_fitx = np.append(sky_fitx, xr)
             if residual:
@@ -705,6 +728,18 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
         print("Error in plotting")
 
     # Save the extraction object with sky attribute populated back out to disk
+
+    # The per-fibre throughput vectors were only needed for the model; dropping them keeps
+    # the pickle its usual size. Record which cameras used them.
+    for e in science:
+        if hasattr(e, 'throughput_vector'):
+            e.throughput_vector = None
+    if hdr is not None:
+        n_vec = sum(1 for r in tp_report.values() if r['mode'] == 'vector')
+        hdr['SKYTPVEC'] = (n_vec > 0, 'Base sky scaled by per-fibre C(lambda)')
+        hdr['SKYTPNV'] = (n_vec, 'Cameras with per-fibre C(lambda) throughput')
+        hdr['SKYTPNS'] = (sum(1 for r in tp_report.values() if r['mode'] == 'scalar'),
+                          'Cameras that fell back to scalar throughput')
 
     outputfile = science_extraction_file.replace('_extractions.pkl','_sky1d_extractions.pkl')
     print("Saving science extraction with sky model to ", outputfile)

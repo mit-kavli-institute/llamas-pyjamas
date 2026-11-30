@@ -645,6 +645,76 @@ def twilight_throughputs(twilight_pkls):
     return out
 
 
+def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
+    """Compute ``fibre_flat_corrections.fits`` (twilight + lamp, else lamp-only); its path or None.
+
+    Needs only the flat stage's ``flat_smooth_models.fits`` and the reduced twilights, not the
+    science frames, so it can run before science extraction: the base sky model then scales
+    to each fibre by C_f(lambda) (``Sky.skyThroughput``). The fibre-flat stage reuses the file.
+    """
+    smooth_models_file = os.path.join(flat_field_dir, 'flat_smooth_models.fits')
+    if not os.path.exists(smooth_models_file):
+        return None
+    twilight_by_color = resolve_twilight_files(config)
+    files_to_colors = {}
+    for color in ('red', 'green', 'blue'):
+        tfile = twilight_by_color.get(color)
+        if tfile and os.path.exists(tfile):
+            files_to_colors.setdefault(tfile, []).append(color)
+    corrections_file = None
+    if files_to_colors:
+        summary = ", ".join(f"{'/'.join(cs)}={os.path.basename(f)}"
+                            for f, cs in files_to_colors.items())
+        print(f"Using twilight flat(s): {summary}")
+        logger.info(f"Twilight flats (per colour): {summary}")
+        twi_extractions = None
+        try:
+            # The twilights reduced after the flat stage, each camera from its colour's
+            # file (the same reduction the RSS throughput used).
+            twi_extractions = load_twilights(twilight_pkls)
+            if twi_extractions is None:
+                raise RuntimeError("no reduced twilight (see the flat stage)")
+            used_colors = {m['channel'] for m in twi_extractions['metadata']}
+            missing = {'red', 'green', 'blue'} - used_colors
+            if missing:
+                logger.warning(f"No twilight flat for colour(s) {sorted(missing)}; those "
+                               f"benchsides will use the lamp-derived T_i fallback within the "
+                               f"twilight method.", extra={'summarised': True})
+                print(f"  NOTE: colour(s) {sorted(missing)} have no twilight flat — "
+                      f"lamp-only T_i for those.")
+            corrections_file = compute_fibre_flat_twilight(
+                twi_extractions, smooth_models_file, flat_field_dir,
+                integration_range=config.get('fibre_flat_integration_range'),
+                poly_order=config.get('fibre_flat_poly_order', None),
+                header_extra={f'TWIFIL{c[0].upper()}': (os.path.basename(f), f'{c} twilight flat')
+                              for f, cs in files_to_colors.items() for c in cs},
+            )
+            print(f"Fibre flat computed (twilight + lamp method; colours: {sorted(used_colors)})")
+        except Exception as e:
+            if is_disk_full(e):
+                raise
+            print(f"WARNING: Twilight reduction failed: {e}")
+            logger.warning(f"Twilight reduction failed: {e}", exc_info=True)
+            print("Falling back to lamp-only fibre flat")
+            traceback.print_exc()
+            corrections_file = None
+        finally:
+            del twi_extractions
+            gc.collect()
+    if corrections_file is None:
+        if files_to_colors:
+            print("Twilight flat not available or failed — using lamp-only fallback")
+        else:
+            # The fibre-flat summary shows this, so it is only counted.
+            logger.warning("No twilight flat provided (checked twilight_flat and "
+                           "{red,green,blue}_twilight_flat). Falling back to lamp-only "
+                           "fibre-to-fibre flat. Science cubes will contain artificial spatial "
+                           "illumination gradients from the lamp.", extra={'summarised': True})
+        corrections_file = compute_fibre_flat_lamp_only(smooth_models_file, flat_field_dir)
+        print("Fibre flat computed (lamp-only method)")
+    return corrections_file
+
+
 def apply_twilight_throughput(extraction_dict, twilight_tp):
     """Set each camera's ``relative_throughput`` from its colour's twilight.
 
@@ -3295,6 +3365,7 @@ def main(config_path):
             reporter.phase("💡", "Flat field")
         flat_pixel_maps = []
         twilight_pkls = {}     # {colour: reduced twilight pickle}, set after the flat stage
+        fibre_flat_corrections_file = None   # built before science extraction (base sky model)
         flat_field_method = config.get('flat_field_method', 'simple')
         # Resume: if pixel_maps.fits and flat_smooth_models.fits (needed by the
         # fibre-flat stage) both exist, skip the expensive flat extraction and
@@ -3465,6 +3536,28 @@ def main(config_path):
                 print(f"WARNING: Twilight reduction failed ({exc}); the RSS keeps the "
                       f"arc-carried throughput and the fibre flat falls back to the lamp")
                 twilight_pkls = {}
+
+        # The fibre-flat corrections need only the flat stage and the twilights, so build them
+        # now: the base sky model scales to each fibre by C_f(lambda) (Sky.skyThroughput), which
+        # follows the dichroic edges that move along the slit. The fibre-flat stage reuses them.
+        if (flat_pixel_maps and config.get('apply_fibre_flat', True)
+                and config.get('sky_vector_throughput', True)):
+            _corr = os.path.join(_flat_field_dir, 'fibre_flat_corrections.fits')
+            try:
+                if resume and os.path.exists(_corr):
+                    fibre_flat_corrections_file = _corr
+                    print(f"RESUME: reusing {os.path.basename(_corr)} for the base sky model")
+                else:
+                    print("Building the fibre flat before science extraction (base sky model "
+                          "throughput)...")
+                    fibre_flat_corrections_file = build_fibre_flat_corrections(
+                        config, _flat_field_dir, twilight_pkls)
+            except Exception as exc:
+                if is_disk_full(exc):
+                    raise
+                logger.warning(f"Early fibre flat failed ({exc}); the base sky uses the scalar "
+                               f"throughput", exc_info=True)
+                fibre_flat_corrections_file = None
 
         print("\n" + "="*60)
         print("VALIDATING SCIENCE FILES")
@@ -3843,7 +3936,9 @@ def main(config_path):
                                          n_sky_fibres=sky_n_fibres,
                                          sky_map=sky_map_obj,
                                          arc_soln=config.get('arcdict'),
-                                         residual=_use_empirical)
+                                         residual=_use_empirical,
+                                         fibre_flat=fibre_flat_corrections_file,
+                                         fibre_flat_reference=config.get('fibre_flat_reference'))
                 rss_input_file = sky1d_file
                 print(f"Sky subtraction complete. Sky model saved to {os.path.basename(sky1d_file)}")
 
@@ -4043,89 +4138,15 @@ def main(config_path):
                 print("FIBRE-TO-FIBRE FLAT CORRECTION")
                 print("=" * 60)
 
-                # Resolve twilight flats PER COLOUR ({red,green,blue}_twilight_flat,
-                # falling back to the shared twilight_flat key).
-                twilight_by_color = resolve_twilight_files(config)
-                # Group colours by the distinct file that serves them (a single
-                # LLAMAS twilight MEF holds all cameras, so several colours often
-                # share one file).
-                files_to_colors = {}
-                for color in ('red', 'green', 'blue'):
-                    tfile = twilight_by_color.get(color)
-                    if tfile and os.path.exists(tfile):
-                        files_to_colors.setdefault(tfile, []).append(color)
-                corrections_file = None
-
-                if files_to_colors:
-                    # Branch A: Twilight + Lamp (per colour)
-                    summary = ", ".join(
-                        f"{'/'.join(cs)}={os.path.basename(f)}"
-                        for f, cs in files_to_colors.items())
-                    print(f"Using twilight flat(s): {summary}")
-                    logger.info(f"Twilight flats (per colour): {summary}")
-                    try:
-                        # The twilights reduced after the flat stage, each camera from
-                        # its colour's file (the same reduction the RSS throughput used).
-                        twi_extractions = load_twilights(twilight_pkls)
-                        if twi_extractions is None:
-                            raise RuntimeError("no reduced twilight (see the flat stage)")
-                        used_colors = {m['channel'] for m in twi_extractions['metadata']}
-                        missing = {'red', 'green', 'blue'} - used_colors
-                        if missing:
-                            logger.warning(
-                                f"No twilight flat for colour(s) "
-                                f"{sorted(missing)}; those benchsides will use "
-                                f"the lamp-derived T_i fallback within the "
-                                f"twilight method.", extra={'summarised': True})
-                            print(f"  NOTE: colour(s) {sorted(missing)} have no "
-                                  f"twilight flat — lamp-only T_i for those.")
-                        corrections_file = compute_fibre_flat_twilight(
-                            twi_extractions, smooth_models_file,
-                            flat_field_dir,
-                            integration_range=config.get(
-                                'fibre_flat_integration_range'),
-                            poly_order=config.get(
-                                'fibre_flat_poly_order', None),
-                            header_extra={
-                                f'TWIFIL{c[0].upper()}': (os.path.basename(f),
-                                                          f'{c} twilight flat')
-                                for f, cs in files_to_colors.items() for c in cs},
-                        )
-                        del twi_extractions
-                        gc.collect()
-                        print(f"Fibre flat computed (twilight + lamp method; "
-                              f"colours: {sorted(used_colors)})")
-                    except Exception as e:
-                        if is_disk_full(e):
-                            raise
-                        print(f"WARNING: Twilight reduction failed: {e}")
-                        logger.warning(f"Twilight reduction failed: {e}", exc_info=True)
-                        print("Falling back to lamp-only fibre flat")
-                        traceback.print_exc()
-                        # Best-effort cleanup of any partial intermediates.
-                        try:
-                            del twi_extractions
-                        except NameError:
-                            pass
-                        gc.collect()
-                        corrections_file = None
-
-                if corrections_file is None:
-                    # Branch B: Lamp-only fallback
-                    if files_to_colors:
-                        print("Twilight flat not available or failed — "
-                              "using lamp-only fallback")
-                    else:
-                        # The fibre-flat summary shows this, so it is only counted.
-                        logger.warning(
-                            "No twilight flat provided (checked twilight_flat and "
-                            "{red,green,blue}_twilight_flat). Falling back to "
-                            "lamp-only fibre-to-fibre flat. Science cubes will "
-                            "contain artificial spatial illumination gradients "
-                            "from the lamp.", extra={'summarised': True})
-                    corrections_file = compute_fibre_flat_lamp_only(
-                        smooth_models_file, flat_field_dir)
-                    print("Fibre flat computed (lamp-only method)")
+                # Built before the science extraction for the base sky model when
+                # possible (sky_vector_throughput); otherwise built here.
+                if fibre_flat_corrections_file and os.path.exists(fibre_flat_corrections_file):
+                    corrections_file = fibre_flat_corrections_file
+                    print(f"Using the fibre flat built for the base sky model: "
+                          f"{os.path.basename(corrections_file)}")
+                else:
+                    corrections_file = build_fibre_flat_corrections(
+                        config, flat_field_dir, twilight_pkls)
 
                 # Apply to the pending RSS files (resume-filtered above).
                 _ff_stats = {}

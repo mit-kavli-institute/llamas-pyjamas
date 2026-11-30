@@ -261,6 +261,16 @@ wave_frame = heliocentric
 #==============================================================================
 # Base sky model (skyModel_1d), which the framework below refines. Leave True.
 sky_subtract = True
+# Scale the base sky to each fibre by its fibre-flat correction C_f(lambda) instead of one
+# throughput number (default true). The dichroic edges move along the slit (blue 4550/4670 A:
+# C ~0.3 at the slit ends vs ~1.7 mid-slit), which a scalar cannot follow: it over-subtracts
+# the slit ends there. The fibre flat is then built before science extraction. C_f is checked
+# first (sane values, matching the scalar throughput's scale); failing fibres or cameras fall
+# back to the scalar throughput with a warning. See Sky/skyThroughput.py.
+# sky_vector_throughput = true
+# Optional: another night's fibre_flat_corrections.fits. A camera whose C_f shape differs from
+# it by more than 10% (C should change little from night to night) falls back to the scalar.
+# fibre_flat_reference = /path/to/other_night/extractions/flat/fibre_flat_corrections.fits
 
 # Which fibres build the sky model (base model and PCA basis):
 #   stratified    (default) the faintest fibres in several bins along the slit.
