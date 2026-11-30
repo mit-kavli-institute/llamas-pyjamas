@@ -31,7 +31,15 @@ SEARCH_PIX = 3                         # the profile is centred on the sky-line 
 # Isolated bright singlets used to calibrate the LSF shape (avoid blends/doublets, e.g. NaD). The
 # wavelengths only LOCATE a line: each profile is centred on the sky-line peak, as refine_fibre does
 # when it applies the template, so an air/vacuum or velocity offset of a pixel or two does not matter.
-LINES_BY_CHANNEL = {"green": [5577.34, 6300.30], "red": [], "blue": []}
+# Red: bright OH lines with no neighbour > 10% of their peak within 16 A (vacuum, measured on the
+# 2026-10-01 sky); 21 lines give ~25k profiles per camera from 4 frames.
+LINES_BY_CHANNEL = {
+    "green": [5577.34, 6300.30],
+    "red": [7277.97, 7341.78, 7794.80, 7823.51, 7965.48, 8027.69, 8400.96, 8869.93, 8887.48,
+            8905.02, 8920.97, 8944.90, 8960.85, 9378.78, 9442.59, 9460.14, 9479.28, 9570.20,
+            9793.52, 9874.87, 9917.94],
+    "blue": [],
+}
 
 
 def _line_profile(w, c, sr, x, lam):
