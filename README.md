@@ -38,8 +38,8 @@ To get the full benefit, particularly from the improved fibre flat, we recommend
 To update an existing installation:
 
 ```bash
+git checkout main
 git pull
-git checkout main   # optional: pin to the release
 ```
 
 <details>
