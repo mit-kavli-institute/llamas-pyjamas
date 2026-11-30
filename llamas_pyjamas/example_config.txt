@@ -261,8 +261,9 @@ wave_frame = heliocentric
 #==============================================================================
 # Base sky model (skyModel_1d), which the framework below refines. Leave True.
 sky_subtract = True
-# Scale the base sky to each fibre by its fibre-flat correction C_f(lambda) instead of one
-# throughput number (default true). The dichroic edges move along the slit (blue 4550/4670 A:
+# Scale the base sky to each fibre by the wavelength SHAPE of its fibre-flat correction
+# C_f(lambda) times its scalar twilight throughput, instead of the scalar alone (default true;
+# C_f's own level carries the lamp pattern). The dichroic edges move along the slit (blue 4550/4670 A:
 # C ~0.3 at the slit ends vs ~1.7 mid-slit), which a scalar cannot follow: it over-subtracts
 # the slit ends there. The fibre flat is then built before science extraction. C_f is checked
 # first (sane values, matching the scalar throughput's scale); failing fibres or cameras fall

@@ -9,9 +9,13 @@ slit ends and ~1.7 mid-slit. The model then over-subtracts the slit ends and
 under-subtracts the middle there, and the fibre flat (applied afterwards) amplifies the
 residual where the correction is small.
 
-The fix is to scale the model by each fibre's fibre-flat correction C_f(lambda) (from
-``fibre_flat_corrections.fits``): fit the sky to counts / C_f and subtract B x C_f. The
-final sky-subtracted plane is then counts / C_f - B everywhere.
+The fix is to scale the model to each fibre by a throughput VECTOR: the wavelength shape of
+its fibre-flat correction C_f(lambda) (from ``fibre_flat_corrections.fits``, normalised to
+its median over the central columns) times its scalar twilight throughput (x the camera
+scale k below). The sky is fitted to counts / vector and subtracted as B x vector. Using
+C_f whole would also fix the edges, but C_f's per-fibre level carries the lamp's
+illumination pattern (~4% fibre to fibre in blue), which doubled the scatter of the sky
+fibres' levels on 2026-10-01; the twilight throughput sets the level better.
 
 C_f is a lamp-shape x twilight-throughput product that should change little from night to
 night, so it is checked before use and replaced by the scalar throughput where it looks
@@ -192,7 +196,15 @@ def attach_throughput_vectors(extractions, metadata, corrections, reference=None
         k = chk['k']
         tps = np.where(np.isfinite(tp) & (tp > 0), tp, 1.0)
         fallback = (tps * k)[:, None] * np.ones((1, nx))
-        vec = np.where(chk['fibre_ok'][:, None] & np.isfinite(rows) & (rows > MIN_C), rows, fallback)
+        # Shape from C, level from the scalar (twilight) throughput: each row is normalised to
+        # its central-column median and scaled by tp x k. C's per-fibre LEVEL carries the lamp's
+        # illumination pattern (~4% fibre to fibre in blue on 2026-10-01), which doubled the
+        # sky-fibre level scatter when C was used whole; its SHAPE is what the edges need.
+        with np.errstate(all='ignore'):
+            med = np.nanmedian(np.where(rows > MIN_C, rows, np.nan)[:, _central(nx)], axis=1)
+            shaped = rows / med[:, None] * (tps * k)[:, None]
+        vec = np.where(chk['fibre_ok'][:, None] & np.isfinite(shaped) & (rows > MIN_C),
+                       shaped, fallback)
         e.throughput_vector = vec.astype(np.float32)
         n_fb = int((~chk['fibre_ok']).sum())
         report[key] = {'mode': 'vector', 'n_vector': n - n_fb, 'n_fallback': n_fb, 'k': k,

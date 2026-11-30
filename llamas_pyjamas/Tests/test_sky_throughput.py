@@ -74,7 +74,19 @@ class TestAttach(unittest.TestCase):
         ext, tp, C = _camera()
         rep = attach_throughput_vectors([ext], META, {KEY: (np.arange(N), C)})
         self.assertEqual(rep[KEY]['mode'], 'vector')
-        np.testing.assert_allclose(fibre_throughput(ext, 5), C[5], rtol=1e-6)
+        cen = slice(int(0.1 * NX), int(0.9 * NX))
+        expect = C[5] / np.median(C[5, cen]) * tp[5] * rep[KEY]['k']
+        np.testing.assert_allclose(fibre_throughput(ext, 5), expect, rtol=1e-5)
+
+    def test_level_comes_from_scalar_throughput(self):
+        # A lamp-pattern error in C's level must not reach the model: only its shape is used.
+        ext, tp, C = _camera()
+        C2 = C.copy()
+        C2[10] *= 1.15                    # C's level wrong by 15% for one fibre (shape intact)
+        attach_throughput_vectors([ext], META, {KEY: (np.arange(N), C)})
+        v1 = fibre_throughput(ext, 10).copy()
+        attach_throughput_vectors([ext], META, {KEY: (np.arange(N), C2)})
+        np.testing.assert_allclose(fibre_throughput(ext, 10), v1, rtol=1e-3)
 
     def test_fallback_fibre_is_scalar_times_k(self):
         ext, tp, C = _camera()
@@ -108,8 +120,10 @@ class TestAttach(unittest.TestCase):
         ext.counts = np.ones((N - 1, NX))
         ext.relative_throughput = tp[live]
         ext.dead_fibers = [2]
-        attach_throughput_vectors([ext], META, {KEY: (np.arange(N), C)})
-        np.testing.assert_allclose(fibre_throughput(ext, 2), C[3], rtol=1e-6)
+        rep = attach_throughput_vectors([ext], META, {KEY: (np.arange(N), C)})
+        cen = slice(int(0.1 * NX), int(0.9 * NX))
+        expect = C[3] / np.median(C[3, cen]) * tp[3] * rep[KEY]['k']   # row 2 = physical 3
+        np.testing.assert_allclose(fibre_throughput(ext, 2), expect, rtol=1e-5)
 
 
 class TestModelPrinciple(unittest.TestCase):
