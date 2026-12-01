@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 DARK_PRODCATG = 'CAL.R-DRK'
 ALGORITHM = 1             # bump when the combination changes, so old master darks are rebuilt
 DEFAULT_TOLERANCE = 0.10  # dark REXPTIME within this fraction of the frame's
+DEFAULT_MIN_EXPTIME_FRAC = 0.8  # else a dark at least this fraction as long, scaled
 SCALE_WARN = 0.05         # |scale - 1| above this: check the exposure (aborted?)
 SPREAD_WARN = 5.0         # DN; dark frames whose levels differ by more than this disagree
 MIN_DARKS = 3
@@ -190,29 +191,73 @@ def group_darks_from_headers(items):
     return [groups[k] for k in sorted(groups)]
 
 
-def match_dark(header, groups, tolerance=DEFAULT_TOLERANCE):
+def match_dark(header, groups, tolerance=DEFAULT_TOLERANCE,
+               min_exptime_frac=DEFAULT_MIN_EXPTIME_FRAC):
     """The dark group for a frame, and the scale to apply.
 
     Returns ``(group, scale, note)``. ``group`` is None when nothing matches, and
-    ``note`` then says why. The group must have the frame's read mode and a
-    requested exposure within ``tolerance`` of the frame's; the nearest wins.
-    ``scale`` is DEXPTIME(frame) / median DEXPTIME(darks), or the ratio of
-    requested exposures when either lacks DEXPTIME.
+    ``note`` then says why. The group must have the frame's read mode.
+
+    1. *Matched*: a requested exposure within ``tolerance`` of the frame's; the
+       nearest wins.
+    2. *Scaled*: otherwise, a dark at least ``min_exptime_frac`` as long as the frame
+       (longer is fine; the nearest in exposure wins), scaled to the frame. Scaling a
+       shorter dark up would also amplify its noise and any bias offset it carries,
+       so darks much shorter than the frame are not used. ``min_exptime_frac <= 0``
+       disables this step.
+
+    ``scale`` is DEXPTIME(frame) / median DEXPTIME(darks), or the ratio of requested
+    exposures when either lacks DEXPTIME. Use :func:`dark_match_kind` to tell the
+    two cases apart.
     """
     mode = read_mode(header)
     texp = requested_exptime(header)
     if texp is None:
         return None, None, 'no exposure time in the header'
-    near = [g for g in groups
-            if g.mode == mode and abs(g.rexptime - texp) <= tolerance * texp]
-    if not near:
-        return None, None, f'no {mode} {texp:g} s dark'
-    group = min(near, key=lambda g: (abs(g.rexptime - texp), -len(g.files)))
+    same_mode = [g for g in groups if g.mode == mode]
+    near = [g for g in same_mode if abs(g.rexptime - texp) <= tolerance * texp]
+    if near:
+        group = min(near, key=lambda g: (abs(g.rexptime - texp), -len(g.files)))
+        scale = dark_scale(header, group.dexptime, group.rexptime)
+        note = ''
+        if abs(scale - 1.0) > SCALE_WARN:
+            note = f'scale {scale:.3f}: check this exposure, it may have been cut short'
+        return group, scale, note
+    long_enough = ([g for g in same_mode if g.rexptime >= min_exptime_frac * texp]
+                   if min_exptime_frac and min_exptime_frac > 0 else [])
+    if not long_enough:
+        return None, None, (f'no {mode} {texp:g} s dark (none within {tolerance:.0%}, '
+                            f'none at least {min_exptime_frac:.0%} as long)')
+    group = min(long_enough, key=lambda g: (abs(g.rexptime - texp), -len(g.files)))
     scale = dark_scale(header, group.dexptime, group.rexptime)
-    note = ''
-    if abs(scale - 1.0) > SCALE_WARN:
-        note = f'scale {scale:.3f}: check this exposure, it may have been cut short'
-    return group, scale, note
+    return group, scale, f'scaled {group.label} dark x{scale:.3f}'
+
+
+def noise_dark(header, groups):
+    """A dark group whose RATE sets the dark noise of a frame with no dark subtracted.
+
+    Without a matched or scaled dark the edge DC removes the dark's level, but its shot
+    noise stays in the data. Its size comes from a master dark of the frame's read
+    mode scaled to the frame's exposure; the longest such dark has the best-measured
+    rate. Only the noise is used, so the scale is not limited as in :func:`match_dark`.
+    Returns ``(group, scale)``, or ``(None, None)`` when no dark has the read mode.
+    """
+    mode = read_mode(header)
+    if requested_exptime(header) is None:
+        return None, None
+    same_mode = [g for g in groups if g.mode == mode]
+    if not same_mode:
+        return None, None
+    group = max(same_mode, key=lambda g: (g.rexptime, len(g.files)))
+    return group, dark_scale(header, group.dexptime, group.rexptime)
+
+
+def dark_match_kind(header, group, tolerance=DEFAULT_TOLERANCE):
+    """'matched' if `group`'s exposure is within `tolerance` of the frame's, else 'scaled'."""
+    texp = requested_exptime(header)
+    if group is None or texp is None:
+        return 'none'
+    return 'matched' if abs(group.rexptime - texp) <= tolerance * texp else 'scaled'
 
 
 def dark_scale(header, dark_dexptime, dark_rexptime):

@@ -97,6 +97,66 @@ def expected_provenance(primary_header, slow_bias=None, fast_bias=None, dark=Non
             'DARKSCL': round(float(scale), 4) if dark is not None else 0.0}
 
 
+def trace_file_id(path):
+    """Identity of a trace pickle for EDGETRID: its name and modification time."""
+    try:
+        return f'{os.path.basename(path)}:{int(os.path.getmtime(path))}'
+    except OSError:
+        return os.path.basename(path)
+
+
+def night_trace_redo(path, trace_dir, mastercalib_trace_dir=None):
+    """Cameras of a bias-corrected file whose stripe mask should be redrawn with ``trace_dir``.
+
+    Bias-first runs before the night's traces exist, so on a fresh run its stripe mask
+    (the unlit pixels above and below the fibres) comes from the master traces. Where
+    those do not line up with the night's fibres the stripes take in fibre light: on
+    2026-10-01 blue 1A/1B/4A and red 1B lamp flats moved by 30-100 DN, which reached the
+    pixel maps and fibre flat. Once the night's traces exist, an extension is redone when
+    it used the master traces, or a night trace file other than the current one (a
+    trace left over from an earlier run). Extensions with no trace now in ``trace_dir``
+    are left as they are. Returns a list of ``'<bench><side> <color>'`` labels.
+    """
+    from llamas_pyjamas.GUI.guiExtract import get_trace_file
+    if mastercalib_trace_dir is None:
+        mastercalib_trace_dir = CALIB_DIR
+    if not trace_dir or not os.path.isdir(trace_dir) \
+            or os.path.abspath(trace_dir) == os.path.abspath(mastercalib_trace_dir):
+        return []
+    out = []
+    with fits.open(path, memmap=True) as hdul:
+        for hdu in hdul[1:]:
+            h = hdu.header
+            src = h.get('EDGETRC')
+            if src not in ('mastercalib', 'night') or 'COLOR' not in h:
+                continue
+            color, bench, side = str(h['COLOR']).lower(), h.get('BENCH'), h.get('SIDE')
+            try:
+                current = trace_file_id(get_trace_file(color, bench, side, trace_dir))
+            except Exception:                                      # noqa: BLE001
+                continue
+            if src == 'mastercalib' or (h.get('EDGETRID') and h['EDGETRID'] != current):
+                out.append(f'{bench}{side} {color}')
+    return out
+
+
+def night_traces_missing(bias_corrected_of, trace_dir=None):
+    """Cameras (``'<bench><side> <color>'``) whose stripe mask still came from master traces."""
+    cams = set()
+    for path in bias_corrected_of.values():
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            with fits.open(path, memmap=True) as hdul:
+                for hdu in hdul[1:]:
+                    h = hdu.header
+                    if h.get('EDGETRC') == 'mastercalib':
+                        cams.add(f"{h.get('BENCH')}{h.get('SIDE')} {str(h.get('COLOR')).lower()}")
+        except Exception:                                          # noqa: BLE001
+            continue
+    return sorted(cams)
+
+
 def provenance_of(primary_header):
     """The provenance stamps in a product's primary header (missing keys -> None)."""
     return {'BFVER': primary_header.get('BFVER'), 'BIASID': primary_header.get('BIASID'),
@@ -124,7 +184,7 @@ def _stripe_stats(img, mask):
 def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                        trace_dir=None, mastercalib_trace_dir=None,
                        edge_bias=None, suffix='_bias_corrected',
-                       dark=None, dark_note=''):
+                       dark=None, dark_note='', noise_dark=None, noise_scale=None):
     """Write a bias-corrected copy of ``fits_file`` (master bias, dark, edge DC).
 
     This must be the FIRST data operation applied to any raw frame (science,
@@ -153,7 +213,13 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
         The matched master dark (science, flux-standard and sky frames only).
         The scale is the frame's DEXPTIME over the darks'.
     dark_note : str
-        Why there is no dark, stamped in DARKSUB's comment when ``dark`` is None.
+        Why there is no dark, stamped in DARKWHY when ``dark`` is None. With a dark,
+        a note starting 'scaled' (from ``darkLlamas.match_dark``) marks a dark of a
+        different exposure scaled to the frame; DARKMTCH records which.
+    noise_dark, noise_scale : darkLlamas.MasterDark and float, optional
+        For a frame with no dark subtracted: a master dark (x ``noise_scale``) whose
+        shot noise extraction adds to the errors. Only recorded here (DVARFILE, DVARID,
+        DVARSCL); nothing is subtracted.
 
     Returns
     -------
@@ -239,10 +305,10 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                 continue
 
             # Resolve the tracer (night traces preferred, mastercalib fallback)
-            tracer, tracer_src = None, 'none'
+            tracer, tracer_src, tracer_id = None, 'none', ''
             key = (color, str(bench), str(side))
             if key in tracer_cache:
-                tracer, tracer_src = tracer_cache[key]
+                tracer, tracer_src, tracer_id = tracer_cache[key]
             else:
                 for tdir, src in ((trace_dir, 'night'), (mastercalib_trace_dir, 'mastercalib')):
                     if not tdir:
@@ -251,16 +317,20 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                         tfile = get_trace_file(color, bench, side, tdir)
                         with open(tfile, 'rb') as tf:
                             tracer = cloudpickle.load(tf)
-                        tracer_src = src
+                        # the same trace directory as mastercalib means master traces
+                        same = os.path.abspath(tdir) == os.path.abspath(mastercalib_trace_dir)
+                        tracer_src = 'mastercalib' if same else src
+                        tracer_id = trace_file_id(tfile)
                         break
                     except (FileNotFoundError, Exception) as exc:
                         logger.debug(f"bias-first: no trace in {tdir} for "
                                      f"{bench}{side} {color}: {exc}")
-                tracer_cache[key] = (tracer, tracer_src)
+                tracer_cache[key] = (tracer, tracer_src, tracer_id)
             if tracer is None:
                 logger.warning(f"bias-first: no tracer for {bench}{side} {color} "
                                f"— edge-DC and inter-fibre fallback unavailable")
             header['EDGETRC'] = (tracer_src, 'Traces used for the bias-first stripe mask')
+            header['EDGETRID'] = (tracer_id, 'Their trace file (name:mtime)')
 
             # Work in pipeline orientation: the bias, dark and tracer masks are.
             image = np.asarray(trim_and_orient(hdu.data, header), dtype=np.float64)
@@ -295,6 +365,11 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
             if dark is None:
                 header['DARKSUB'] = (False, 'No dark subtracted (see DARKWHY)')
                 header['DARKWHY'] = (dark_note or 'no matched dark', 'Why no dark')
+                if noise_dark is not None and noise_scale is not None:
+                    header['DVARFILE'] = (os.path.abspath(noise_dark.path),
+                                          'Master dark for the error dark noise')
+                    header['DVARID'] = (noise_dark.darkid, 'Its identity (not subtracted)')
+                    header['DVARSCL'] = (float(noise_scale), 'Its scale to this exposure')
             else:
                 dark_data, info = load_master_dark_camera(dark.path, header,
                                                           darkid=dark.darkid, mode=frame_mode)
@@ -323,6 +398,8 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
                     header['DARKFILE'] = (os.path.abspath(dark.path), 'Master dark file')
                     header['DARKID'] = (dark.darkid, 'Master dark identity')
                     header['DARKSCL'] = (float(scale), 'Scale applied to the master dark')
+                    header['DARKMTCH'] = ('scaled' if str(dark_note).startswith('scaled')
+                                          else 'matched', 'Dark exposure matched or scaled')
                     header['DARKNCMB'] = (int(info['ncombine']), 'Dark frames in the master')
                     header['DARKMETH'] = (str(info['method']), 'How the darks were combined')
                     header['DARKLVL'] = (float(np.median(scale * dark_data)),
