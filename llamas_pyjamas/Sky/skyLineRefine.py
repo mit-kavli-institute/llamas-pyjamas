@@ -238,24 +238,47 @@ def refine_sky_lines_pkl(science, config, metadata=None, templates=None, offgrid
     return science
 
 
-def _load_channel_templates(config):
+#: Header key recording the template file applied, per channel.
+TEMPLATE_KEYS = {"blue": "SKYLTMPB", "green": "SKYLTMPG", "red": "SKYLTMPR"}
+
+
+def _template_paths(tpath, header=None):
+    """``{channel: path}`` for ``config['sky_line_template']``: a path with a ``{channel}``
+    placeholder, or ``auto`` for the packaged template nearest the frame's DATE-OBS (same extraction
+    method preferred; see :func:`Sky.skyLineTemplate.select_packaged_template`)."""
+    if str(tpath).strip().lower() == "auto":
+        from llamas_pyjamas.Sky.skyLineTemplate import select_packaged_template
+        hdr = header if header is not None else {}
+        out = {}
+        for chan in ("green", "red", "blue"):
+            p, warns = select_packaged_template(chan, hdr.get("DATE-OBS"), hdr.get("EXTMETH"))
+            for w in warns:
+                logger.warning("skyLineRefine: %s", w)
+            if p:
+                out[chan] = p
+        return out
+    return {chan: (tpath.format(channel=chan) if "{channel}" in str(tpath) else tpath)
+            for chan in ("green", "red", "blue")}
+
+
+def _load_channel_templates(config, header=None):
     """Load per-channel LSF-residual templates from ``config['sky_line_template']`` (a path with a
-    ``{channel}`` placeholder). Returns ``({channel: {cam: T}}, offgrid)`` or ``(None, None)``."""
+    ``{channel}`` placeholder, or ``auto``). Returns ``({channel: {cam: T}}, offgrid, {channel: path})``,
+    with ``(None, None, {})`` when no template applies."""
     import os
     tpath = _cfg(config, "sky_line_template", None)
     if not tpath:
-        return None, None
+        return None, None, {}
     from llamas_pyjamas.Sky.skyLineTemplate import load_template
-    templates = {}; offgrid = None
-    for chan in ("green", "red", "blue"):
-        p = tpath.format(channel=chan) if "{channel}" in str(tpath) else tpath
+    templates = {}; offgrid = None; used = {}
+    for chan, p in _template_paths(tpath, header).items():
         if os.path.exists(p):
             try:
                 t, off = load_template(p, chan)
-                templates[chan] = t; offgrid = off
+                templates[chan] = t; offgrid = off; used[chan] = p
             except Exception as exc:                          # noqa: BLE001
                 logger.warning("skyLineRefine: failed to load template %s (%s)", p, exc)
-    return (templates or None), offgrid
+    return (templates or None), offgrid, used
 
 
 def apply_line_refine_file(pkl_file, config):
@@ -265,16 +288,19 @@ def apply_line_refine_file(pkl_file, config):
     LSF-residual template per channel from ``config['sky_line_template']`` if set. Returns the path to the
     written ``*_lr_extractions.pkl``. Leaves the input untouched so the step is reversible.
     """
+    import os
     from llamas_pyjamas.Extract.extractLlamas import ExtractLlamas, save_extractions
     d = ExtractLlamas.loadExtraction(pkl_file)
     science = d["extractions"]
     hdr = d.get("primary_header")
-    templates, offgrid = _load_channel_templates(config)
+    templates, offgrid, used = _load_channel_templates(config, hdr)
     refine_sky_lines_pkl(science, config, metadata=d.get("metadata"),
                          templates=templates, offgrid=offgrid)
     if hdr is not None:
         hdr["SKYLR"] = (True, "pkl-domain (xshift) OH-line refinement applied")
         hdr["SKYLRTMP"] = (templates is not None, "LSF-residual template applied")
+        for chan, p in used.items():
+            hdr[TEMPLATE_KEYS[chan]] = (os.path.basename(p)[-68:], f"LSF template, {chan}")
     if "_extractions.pkl" in pkl_file:
         out = pkl_file.replace("_extractions.pkl", "_lr_extractions.pkl")
     else:

@@ -1712,6 +1712,11 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
         flux = hdul[sky_plane].data.copy()
         error = hdul['ERROR'].data.copy()
         fibermap = hdul['FIBERMAP'].data
+        # SKY gets the same division as the sky-subtracted plane, so the two share units:
+        # with the base sky scaled by C_f(lambda) (Sky.skyThroughput) the flat-fielded SKY
+        # is the camera's sky spectrum B, the reference the sky-subtracted plane is
+        # measured against.
+        sky_model = hdul['SKY'].data.astype(np.float64).copy() if 'SKY' in hdul else None
 
         # Read MASK for per-fibre flag injection
         try:
@@ -1805,6 +1810,8 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
                 if level is not None:
                     sky_levels[bs].append(level)
             flux[row_idx] /= safe_c
+            if sky_model is not None:
+                sky_model[row_idx] /= safe_c
 
             var_c_arr = corr_data.get('correction_var')
             if var_c_arr is not None:
@@ -1891,15 +1898,20 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
         mask_hdu.header['HISTORY'] = 'Fibre flat quality flags ORed in'
         out_hdul.append(mask_hdu)
 
-        # Copy remaining extensions unchanged (COUNTS/SKY, WAVE, FWHM, FIBERMAP).
-        # COUNTS and SKY are intentionally NOT fibre-flat corrected; the sky-subtraction
-        # framework consumes them from the FF file (SKY as the OH line-shape template,
-        # COUNTS for the white-light source mask). They must be carried through.
+        # Copy remaining extensions (COUNTS, SKY, WAVE, FWHM, FIBERMAP). COUNTS is NOT
+        # fibre-flat corrected: the sky framework uses it for the white-light source mask.
+        # SKY is divided like the sky-subtracted plane (above), so both are in flat-fielded
+        # units; the framework uses SKY as the OH line-shape template.
         for ext_name_copy in ['COUNTS', 'SKY', 'WAVE', 'FWHM', 'FIBERMAP']:
             try:
-                out_hdul.append(hdul[ext_name_copy].copy())
+                hdu = hdul[ext_name_copy].copy()
             except KeyError:
-                pass
+                continue
+            if ext_name_copy == 'SKY' and sky_model is not None:
+                hdu.data = sky_model.astype(hdul['SKY'].data.dtype)
+                hdu.header['SKYFLAT'] = (True, 'SKY divided by the fibre flat like SKYSUB')
+                hdu.header['HISTORY'] = 'Fibre-to-fibre flat applied'
+            out_hdul.append(hdu)
 
         # FIBERWCS (per-fibre positions + astrometry provenance) carries forward so the FF
         # stages keep it; it is keyed row-for-row to FIBERMAP, so check that before copying.

@@ -58,8 +58,10 @@ from llamas_pyjamas.Bias.llamasBias import BiasLlamas
 from llamas_pyjamas.Bias.biasFirst import (bias_correct_frame, dark_summary, expected_provenance,
                                            resolve_master_bias_file)
 from llamas_pyjamas.Bias.biasFirstResume import CALIBRATION_ROLES, is_product_of, redo_stale_frames
-from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_TOLERANCE, build_master_dark,
-                                            check_dark_files, group_darks, match_dark)
+from llamas_pyjamas.Bias.darkLlamas import (DEFAULT_MIN_EXPTIME_FRAC, DEFAULT_TOLERANCE,
+                                            build_master_dark, check_dark_files,
+                                            dark_match_kind, group_darks, match_dark,
+                                            noise_dark)
 from llamas_pyjamas.Masking.cosmicLlamas import (copy_cosmic_ray_stamps, cosmic_ray_id,
                                                  cosmic_ray_settings, describe_settings)
 from llamas_pyjamas.Cube.crr_cube_constructor import CRRCubeConstructor, CRRCubeConfig
@@ -260,6 +262,13 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     except (TypeError, ValueError):
         errors.append(f"'dark_exptime_tolerance' is not a number: "
                       f"{config.get('dark_exptime_tolerance')!r}")
+    try:
+        min_frac = float(config.get('dark_min_exptime_frac', DEFAULT_MIN_EXPTIME_FRAC))
+        if min_frac < 0:
+            errors.append(f"'dark_min_exptime_frac' must be >= 0 (0 disables), got {min_frac}")
+    except (TypeError, ValueError):
+        errors.append(f"'dark_min_exptime_frac' is not a number: "
+                      f"{config.get('dark_min_exptime_frac')!r}")
 
     if 'disk_estimate_factor' in config:
         warnings.append("'disk_estimate_factor' is no longer used: the disk-space check now "
@@ -637,6 +646,76 @@ def twilight_throughputs(twilight_pkls):
     return out
 
 
+def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
+    """Compute ``fibre_flat_corrections.fits`` (twilight + lamp, else lamp-only); its path or None.
+
+    Needs only the flat stage's ``flat_smooth_models.fits`` and the reduced twilights, not the
+    science frames, so it can run before science extraction: the base sky model then scales
+    to each fibre by C_f(lambda) (``Sky.skyThroughput``). The fibre-flat stage reuses the file.
+    """
+    smooth_models_file = os.path.join(flat_field_dir, 'flat_smooth_models.fits')
+    if not os.path.exists(smooth_models_file):
+        return None
+    twilight_by_color = resolve_twilight_files(config)
+    files_to_colors = {}
+    for color in ('red', 'green', 'blue'):
+        tfile = twilight_by_color.get(color)
+        if tfile and os.path.exists(tfile):
+            files_to_colors.setdefault(tfile, []).append(color)
+    corrections_file = None
+    if files_to_colors:
+        summary = ", ".join(f"{'/'.join(cs)}={os.path.basename(f)}"
+                            for f, cs in files_to_colors.items())
+        print(f"Using twilight flat(s): {summary}")
+        logger.info(f"Twilight flats (per colour): {summary}")
+        twi_extractions = None
+        try:
+            # The twilights reduced after the flat stage, each camera from its colour's
+            # file (the same reduction the RSS throughput used).
+            twi_extractions = load_twilights(twilight_pkls)
+            if twi_extractions is None:
+                raise RuntimeError("no reduced twilight (see the flat stage)")
+            used_colors = {m['channel'] for m in twi_extractions['metadata']}
+            missing = {'red', 'green', 'blue'} - used_colors
+            if missing:
+                logger.warning(f"No twilight flat for colour(s) {sorted(missing)}; those "
+                               f"benchsides will use the lamp-derived T_i fallback within the "
+                               f"twilight method.", extra={'summarised': True})
+                print(f"  NOTE: colour(s) {sorted(missing)} have no twilight flat — "
+                      f"lamp-only T_i for those.")
+            corrections_file = compute_fibre_flat_twilight(
+                twi_extractions, smooth_models_file, flat_field_dir,
+                integration_range=config.get('fibre_flat_integration_range'),
+                poly_order=config.get('fibre_flat_poly_order', None),
+                header_extra={f'TWIFIL{c[0].upper()}': (os.path.basename(f), f'{c} twilight flat')
+                              for f, cs in files_to_colors.items() for c in cs},
+            )
+            print(f"Fibre flat computed (twilight + lamp method; colours: {sorted(used_colors)})")
+        except Exception as e:
+            if is_disk_full(e):
+                raise
+            print(f"WARNING: Twilight reduction failed: {e}")
+            logger.warning(f"Twilight reduction failed: {e}", exc_info=True)
+            print("Falling back to lamp-only fibre flat")
+            traceback.print_exc()
+            corrections_file = None
+        finally:
+            del twi_extractions
+            gc.collect()
+    if corrections_file is None:
+        if files_to_colors:
+            print("Twilight flat not available or failed — using lamp-only fallback")
+        else:
+            # The fibre-flat summary shows this, so it is only counted.
+            logger.warning("No twilight flat provided (checked twilight_flat and "
+                           "{red,green,blue}_twilight_flat). Falling back to lamp-only "
+                           "fibre-to-fibre flat. Science cubes will contain artificial spatial "
+                           "illumination gradients from the lamp.", extra={'summarised': True})
+        corrections_file = compute_fibre_flat_lamp_only(smooth_models_file, flat_field_dir)
+        print("Fibre flat computed (lamp-only method)")
+    return corrections_file
+
+
 def apply_twilight_throughput(extraction_dict, twilight_tp):
     """Set each camera's ``relative_throughput`` from its colour's twilight.
 
@@ -665,6 +744,13 @@ def build_edge_bias_config(config, extraction_path, flat_field_dir=None):
     """
     return {
         'enabled':       bool(config.get('edge_bias_dc_correction', True)),
+        # 'linear' (default): bottom and top stripes fitted separately, bias removed as a
+        # ramp in y; 'dc': one level for the whole extension (the earlier behaviour).
+        'mode':          str(config.get('edge_bias_mode', 'linear')).lower(),
+        # linear mode: also follow bias curvature along y from unlit columns (green's red
+        # end) when a dark was subtracted, or always for the cameras in block_nodark.
+        'block':         bool(config.get('edge_bias_block', True)),
+        'block_nodark':  _as_list(config.get('edge_bias_block_nodark', 'green1A')),
         'min_distance':  float(config.get('edge_bias_min_distance', 20)),
         'min_pixels':    int(config.get('edge_bias_min_pixels', 500)),
         'use_flat_mask': bool(config.get('edge_bias_use_flat_mask', False)),
@@ -2381,16 +2467,19 @@ def prepare_master_darks(config, frame_roles, slow_bias, fast_bias, output_dir, 
             out[f] = (None, None, 'no darks listed')
         return out
     tol = float(config.get('dark_exptime_tolerance', DEFAULT_TOLERANCE))
+    min_frac = float(config.get('dark_min_exptime_frac', DEFAULT_MIN_EXPTIME_FRAC))
     groups = group_darks(darks)
     print("DARK FRAMES")
     for g in groups:
         print(f"  {g.label} x {len(g.files)}"
               + ("   WARNING: fewer than 3, see Bias/README.md" if len(g.files) < 3 else ""))
     masters = {}
-    print(f"Dark matching (same read mode, exposure within {tol:.0%}):")
+    print(f"Dark matching (same read mode, exposure within {tol:.0%}; else a dark at least "
+          f"{min_frac:.0%} as long, scaled):")
     for f in targets:
         hdr = fits.getheader(f, 0)
-        group, scale, note = match_dark(hdr, groups, tol)
+        group, scale, note = match_dark(hdr, groups, tol, min_frac)
+        scaled = dark_match_kind(hdr, group, tol) == 'scaled'
         if group is not None:
             key = (group.mode, group.rexptime)
             if key not in masters:
@@ -2403,9 +2492,12 @@ def prepare_master_darks(config, frame_roles, slow_bias, fast_bias, output_dir, 
             out[f] = (None, None, note)
         print(f"  {os.path.basename(f)}  {str(hdr.get('OBJECT') or ''):20s} "
               + (f"-> {group.label} darks, scale {scale:.4f}" if group else f"NOT corrected: {note}")
-              + (f"  WARNING: {note}" if group is not None and note else ""))
+              + (" (scaled)" if scaled else "")
+              + (f"  WARNING: {note}" if group is not None and note and not scaled else ""))
         if group is None:
             logger.warning(f"No dark for {os.path.basename(f)}: {note}")
+        elif scaled:
+            logger.info(f"Dark for {os.path.basename(f)}: {note}")
         elif note:
             logger.warning(f"Dark for {os.path.basename(f)}: {note}")
     return out
@@ -2423,6 +2515,39 @@ def describe_redo(summary):
                 f"reduction; {summary['moved']} old files and folders moved to {where}")
     return (f"Redoing {len(summary['redo'])} frame(s) out of date ({'; '.join(reasons)}); "
             f"{summary['moved']} old files and folders moved to {where}")
+
+
+def prepare_noise_darks(config, frame_dark, slow_bias, fast_bias, output_dir, qa_dir):
+    """For frames that get no dark subtracted, a master dark whose rate sets their dark noise.
+
+    The edge DC removes such a frame's dark level, but not its shot noise, which on
+    long exposures can exceed the sky's in blue. Returns ``{raw path: (MasterDark,
+    scale)}`` for the frames that have darks of their read mode; the master is the
+    longest of those (see ``darkLlamas.noise_dark``), built or reused like the others.
+    """
+    targets = [f for f, (m, _s, note) in frame_dark.items()
+               if m is None and note not in ('calibration frame', 'no darks listed')]
+    darks = config.get('dark_files') or []
+    if not targets or not darks:
+        return {}
+    groups = group_darks(darks)
+    masters, out = {}, {}
+    for f in targets:
+        group, scale = noise_dark(fits.getheader(f, 0), groups)
+        if group is None:
+            print(f"  {os.path.basename(f)}: no dark of its read mode; its dark noise is "
+                  f"not in the errors")
+            continue
+        key = (group.mode, group.rexptime)
+        if key not in masters:
+            bias_path = resolve_master_bias_file(fits.getheader(group.files[0], 0),
+                                                 slow_bias, fast_bias)
+            masters[key] = build_master_dark(group, bias_path,
+                                             os.path.join(output_dir, 'darks'), qa_dir)
+        out[f] = (masters[key], scale)
+        print(f"  {os.path.basename(f)}: dark noise in the errors from the {group.label} "
+              f"master dark x{scale:.3f} (not subtracted)")
+    return out
 
 
 def dark_report_row(frame_dark, frame_roles, corrected):
@@ -2913,6 +3038,8 @@ def main(config_path):
     frame_roles = bias_first_frames(config)
     frame_dark = prepare_master_darks(config, frame_roles, slow_bias_file, fast_bias_file,
                                       output_dir, config['qa_output_dir'])
+    frame_noise_dark = prepare_noise_darks(config, frame_dark, slow_bias_file, fast_bias_file,
+                                           output_dir, config['qa_output_dir'])
     if remove_cosmic_rays and cr_settings['red']['enabled']:
         _no_dark = [os.path.basename(f) for f, r in frame_roles.items()
                     if r not in CALIBRATION_ROLES and frame_dark[f][0] is None]
@@ -2969,24 +3096,26 @@ def main(config_path):
 
     bias_corrected_of = {}
 
-    def _bias_first(path):
-        """Bias-correct one raw frame (resume-aware); returns the new path."""
+    def _bias_first(path, force=False):
+        """Bias-correct one raw frame (resume-aware unless ``force``); returns the new path."""
         if not path or not os.path.exists(path):
             return path
         _expected = os.path.join(
             _bias_corr_dir,
             os.path.splitext(os.path.basename(path))[0] + '_bias_corrected.fits')
-        if resume and os.path.exists(_expected):
+        if resume and not force and os.path.exists(_expected):
             print(f"RESUME: reusing bias-corrected {os.path.basename(_expected)}")
             bias_corrected_of[path] = _expected
             return _expected
         _dark, _scale, _note = frame_dark.get(path, (None, None, 'calibration frame'))
+        _ndark, _nscale = frame_noise_dark.get(path, (None, None))
         bias_corrected_of[path] = bias_correct_frame(
             path, _bias_corr_dir,
             slow_bias=slow_bias_file, fast_bias=fast_bias_file,
             trace_dir=config.get('trace_output_dir'),
             mastercalib_trace_dir=CALIB_DIR,
-            edge_bias=edge_bias_cfg, dark=_dark, dark_note=_note)
+            edge_bias=edge_bias_cfg, dark=_dark, dark_note=_note,
+            noise_dark=_ndark, noise_scale=_nscale)
         return bias_corrected_of[path]
 
     # Calibration frames (single-path keys)
@@ -3162,6 +3291,48 @@ def main(config_path):
         print("="*60)
         reporter.report('Traces', trace_report_row(trace_source, validation_results))
 
+        # ── Bias-first second pass with the night's traces ──
+        # Bias-first ran before the night's traces existed, so its stripe mask came from
+        # the master traces (or traces left by an earlier run). Redo those frames now, before
+        # any flat product is built, so a fresh run and a re-run give the same calibration.
+        if str(config.get('bias_first_night_traces', True)).lower() not in ('false', '0', 'no'):
+            from llamas_pyjamas.Bias.biasFirstResume import night_trace_pass
+            from llamas_pyjamas.Bias.biasFirst import night_traces_missing
+
+            def _redo_bias_first(raw):
+                # The trace stage padded the flats to 24 extensions in place; a redone
+                # flat gets the same treatment.
+                _out = _bias_first(raw, force=True)
+                if frame_roles.get(raw) in CALIBRATION_ROLES and _out and os.path.exists(_out):
+                    validate_and_fix_extensions(_out, output_file=None, backup=False)
+                return _out
+            _mask_dir2 = config.get('mask_output_dir') or extraction_path
+            _protected2 = [p for v in config.values() for p in _as_list(v)
+                           if isinstance(p, str) and os.path.isfile(p)
+                           and p not in bias_corrected_of.values()]
+            _redone = night_trace_pass(
+                bias_corrected_of, frame_roles, final_trace_dir,
+                _redo_bias_first,
+                dirs=[output_dir, _bias_corr_dir, extraction_path,
+                      os.path.join(extraction_path, 'masks'), _mask_dir2,
+                      os.path.join(_mask_dir2, 'masks'),
+                      config.get('cube_output_dir') or os.path.join(output_dir, 'cubes'),
+                      config['qa_output_dir']],
+                calib_dirs={'trace_dir': final_trace_dir, 'extraction_dir': extraction_path,
+                            'flat_dir': config.get('flat_field_output_dir',
+                                                   os.path.join(extraction_path, 'flat')),
+                            'qa_dir': config['qa_output_dir']},
+                output_dir=output_dir, protected=_protected2, since=run_start)
+            _left = night_traces_missing(bias_corrected_of, final_trace_dir)
+            _line = (f"redid {len(_redone)} frame(s) with the night's traces"
+                     if _redone else "all frames already used the night's traces")
+            if _left:
+                _line += (f"; still master traces: {', '.join(_left[:6])}"
+                          f"{' ...' if len(_left) > 6 else ''}")
+                logger.warning(f"Bias-first stripe mask from the master traces for {', '.join(_left)}")
+            print(f"Bias-first second pass: {_line}")
+            reporter.report('Bias 2nd pass', _line)
+
         # ── Arc xshift refinement (after trace selection so the 2d
         # method can extract the night's own arc exposures) ──
         if config.get('refine_arc', False) and not config.get('generate_new_wavelength_soln'):
@@ -3171,7 +3342,9 @@ def main(config_path):
                 refine_channels = [c.strip() for c in refine_channels.split(',')]
             ch_label = ','.join(refine_channels) if refine_channels else 'all'
             arc_qa_records = [] if wavelength_qa else None
-            refine_method = str(config.get('refine_arc_method', 'perfiber')).strip().lower()
+            # 2d on the night's arcs is the default: the packaged reference arc can be
+            # several px off a camera's current state (blue 4A, 2026-10-01).
+            refine_method = str(config.get('refine_arc_method', '2d')).strip().lower()
             if refine_method == '2d':
                 from llamas_pyjamas.Arc.arcSurface import refineArcX2D
 
@@ -3238,7 +3411,12 @@ def main(config_path):
                     perturb_shrink_lines=float(config.get('arc_perturb_shrink_lines', 5)),
                     use_unidentified_peaks=bool(config.get('arc_use_unidentified_peaks', True)),
                     blend_min_sep=float(config.get('arc_catalog_min_sep', 8)),
-                    line_source=line_source)
+                    line_source=line_source,
+                    # A camera whose night-arc fit is worse than this (px) falls back
+                    # to the reference arc solution when that fits the night arc better.
+                    camera_max_rms=(None if str(config.get('arc_2d_max_rms', 1.0)).lower()
+                                    in ('none', 'off', '0') else
+                                    float(config.get('arc_2d_max_rms', 1.0))))
             else:
                 from llamas_pyjamas.Arc.arcLlamas import refineArcX
                 print(f"Refining arc xshift with sub-pixel centroiding (channels: {ch_label})...")
@@ -3267,6 +3445,7 @@ def main(config_path):
             reporter.phase("💡", "Flat field")
         flat_pixel_maps = []
         twilight_pkls = {}     # {colour: reduced twilight pickle}, set after the flat stage
+        fibre_flat_corrections_file = None   # built before science extraction (base sky model)
         flat_field_method = config.get('flat_field_method', 'simple')
         # Resume: if pixel_maps.fits and flat_smooth_models.fits (needed by the
         # fibre-flat stage) both exist, skip the expensive flat extraction and
@@ -3437,6 +3616,28 @@ def main(config_path):
                 print(f"WARNING: Twilight reduction failed ({exc}); the RSS keeps the "
                       f"arc-carried throughput and the fibre flat falls back to the lamp")
                 twilight_pkls = {}
+
+        # The fibre-flat corrections need only the flat stage and the twilights, so build them
+        # now: the base sky model scales to each fibre by C_f(lambda) (Sky.skyThroughput), which
+        # follows the dichroic edges that move along the slit. The fibre-flat stage reuses them.
+        if (flat_pixel_maps and config.get('apply_fibre_flat', True)
+                and config.get('sky_vector_throughput', True)):
+            _corr = os.path.join(_flat_field_dir, 'fibre_flat_corrections.fits')
+            try:
+                if resume and os.path.exists(_corr):
+                    fibre_flat_corrections_file = _corr
+                    print(f"RESUME: reusing {os.path.basename(_corr)} for the base sky model")
+                else:
+                    print("Building the fibre flat before science extraction (base sky model "
+                          "throughput)...")
+                    fibre_flat_corrections_file = build_fibre_flat_corrections(
+                        config, _flat_field_dir, twilight_pkls)
+            except Exception as exc:
+                if is_disk_full(exc):
+                    raise
+                logger.warning(f"Early fibre flat failed ({exc}); the base sky uses the scalar "
+                               f"throughput", exc_info=True)
+                fibre_flat_corrections_file = None
 
         print("\n" + "="*60)
         print("VALIDATING SCIENCE FILES")
@@ -3815,7 +4016,9 @@ def main(config_path):
                                          n_sky_fibres=sky_n_fibres,
                                          sky_map=sky_map_obj,
                                          arc_soln=config.get('arcdict'),
-                                         residual=_use_empirical)
+                                         residual=_use_empirical,
+                                         fibre_flat=fibre_flat_corrections_file,
+                                         fibre_flat_reference=config.get('fibre_flat_reference'))
                 rss_input_file = sky1d_file
                 print(f"Sky subtraction complete. Sky model saved to {os.path.basename(sky1d_file)}")
 
@@ -4015,89 +4218,15 @@ def main(config_path):
                 print("FIBRE-TO-FIBRE FLAT CORRECTION")
                 print("=" * 60)
 
-                # Resolve twilight flats PER COLOUR ({red,green,blue}_twilight_flat,
-                # falling back to the shared twilight_flat key).
-                twilight_by_color = resolve_twilight_files(config)
-                # Group colours by the distinct file that serves them (a single
-                # LLAMAS twilight MEF holds all cameras, so several colours often
-                # share one file).
-                files_to_colors = {}
-                for color in ('red', 'green', 'blue'):
-                    tfile = twilight_by_color.get(color)
-                    if tfile and os.path.exists(tfile):
-                        files_to_colors.setdefault(tfile, []).append(color)
-                corrections_file = None
-
-                if files_to_colors:
-                    # Branch A: Twilight + Lamp (per colour)
-                    summary = ", ".join(
-                        f"{'/'.join(cs)}={os.path.basename(f)}"
-                        for f, cs in files_to_colors.items())
-                    print(f"Using twilight flat(s): {summary}")
-                    logger.info(f"Twilight flats (per colour): {summary}")
-                    try:
-                        # The twilights reduced after the flat stage, each camera from
-                        # its colour's file (the same reduction the RSS throughput used).
-                        twi_extractions = load_twilights(twilight_pkls)
-                        if twi_extractions is None:
-                            raise RuntimeError("no reduced twilight (see the flat stage)")
-                        used_colors = {m['channel'] for m in twi_extractions['metadata']}
-                        missing = {'red', 'green', 'blue'} - used_colors
-                        if missing:
-                            logger.warning(
-                                f"No twilight flat for colour(s) "
-                                f"{sorted(missing)}; those benchsides will use "
-                                f"the lamp-derived T_i fallback within the "
-                                f"twilight method.", extra={'summarised': True})
-                            print(f"  NOTE: colour(s) {sorted(missing)} have no "
-                                  f"twilight flat — lamp-only T_i for those.")
-                        corrections_file = compute_fibre_flat_twilight(
-                            twi_extractions, smooth_models_file,
-                            flat_field_dir,
-                            integration_range=config.get(
-                                'fibre_flat_integration_range'),
-                            poly_order=config.get(
-                                'fibre_flat_poly_order', None),
-                            header_extra={
-                                f'TWIFIL{c[0].upper()}': (os.path.basename(f),
-                                                          f'{c} twilight flat')
-                                for f, cs in files_to_colors.items() for c in cs},
-                        )
-                        del twi_extractions
-                        gc.collect()
-                        print(f"Fibre flat computed (twilight + lamp method; "
-                              f"colours: {sorted(used_colors)})")
-                    except Exception as e:
-                        if is_disk_full(e):
-                            raise
-                        print(f"WARNING: Twilight reduction failed: {e}")
-                        logger.warning(f"Twilight reduction failed: {e}", exc_info=True)
-                        print("Falling back to lamp-only fibre flat")
-                        traceback.print_exc()
-                        # Best-effort cleanup of any partial intermediates.
-                        try:
-                            del twi_extractions
-                        except NameError:
-                            pass
-                        gc.collect()
-                        corrections_file = None
-
-                if corrections_file is None:
-                    # Branch B: Lamp-only fallback
-                    if files_to_colors:
-                        print("Twilight flat not available or failed — "
-                              "using lamp-only fallback")
-                    else:
-                        # The fibre-flat summary shows this, so it is only counted.
-                        logger.warning(
-                            "No twilight flat provided (checked twilight_flat and "
-                            "{red,green,blue}_twilight_flat). Falling back to "
-                            "lamp-only fibre-to-fibre flat. Science cubes will "
-                            "contain artificial spatial illumination gradients "
-                            "from the lamp.", extra={'summarised': True})
-                    corrections_file = compute_fibre_flat_lamp_only(
-                        smooth_models_file, flat_field_dir)
-                    print("Fibre flat computed (lamp-only method)")
+                # Built before the science extraction for the base sky model when
+                # possible (sky_vector_throughput); otherwise built here.
+                if fibre_flat_corrections_file and os.path.exists(fibre_flat_corrections_file):
+                    corrections_file = fibre_flat_corrections_file
+                    print(f"Using the fibre flat built for the base sky model: "
+                          f"{os.path.basename(corrections_file)}")
+                else:
+                    corrections_file = build_fibre_flat_corrections(
+                        config, flat_field_dir, twilight_pkls)
 
                 # Apply to the pending RSS files (resume-filtered above).
                 _ff_stats = {}

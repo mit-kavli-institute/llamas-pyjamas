@@ -182,11 +182,22 @@ def test_match_dark_rules():
     assert scale == pytest.approx(1341.0 / 1351.0) and note == ''
     assert dl.match_dark(frame(1350.0, mode='FAST'), groups)[0].mode == 'FAST'
     assert dl.match_dark(frame(1350.0, mode=None), groups)[0].mode == 'SLOW'
-    grp, _s, note = dl.match_dark(frame(1150.0), groups)  # 1300 is 13% away
-    assert grp is None and note == 'no SLOW 1150 s dark'
+    # strict matching only (scaled fallback disabled)
+    grp, _s, note = dl.match_dark(frame(1150.0), groups, min_exptime_frac=0)  # 1300 is 13% away
+    assert grp is None and note.startswith('no SLOW 1150 s dark')
     # the tolerance is a fraction of the frame's exposure, as in the reference notebook
-    assert dl.match_dark(frame(1182.0), groups)[0].label == 'SLOW 1300 s'   # 118 <= 118.2
-    assert dl.match_dark(frame(1181.0), groups)[0] is None                  # 119 > 118.1
+    assert dl.match_dark(frame(1182.0), groups, min_exptime_frac=0)[0].label == 'SLOW 1300 s'
+    assert dl.match_dark(frame(1181.0), groups, min_exptime_frac=0)[0] is None   # 119 > 118.1
+    # default: a dark at least 80% as long is scaled to the frame
+    grp, scale, note = dl.match_dark(frame(1150.0), groups)
+    assert grp.label == 'SLOW 1300 s' and note.startswith('scaled')
+    assert scale == pytest.approx(1151.0 / 1301.0)
+    assert dl.dark_match_kind(frame(1150.0), grp) == 'scaled'
+    grp, scale, note = dl.match_dark(frame(1600.0), groups)                 # 1350 is 84%
+    assert grp.label == 'SLOW 1350 s' and scale == pytest.approx(1601.0 / 1351.0)
+    assert dl.match_dark(frame(1700.0), groups)[0] is None                  # 1350 is 79%
+    grp, scale, _n = dl.match_dark(frame(30.0), groups)                     # 10 s too short
+    assert grp.label == 'SLOW 1300 s' and scale == pytest.approx(31.0 / 1301.0)
     grp, scale, note = dl.match_dark(frame(1350.0, dexp=622.5), groups)     # cut short
     assert grp is not None and scale == pytest.approx(622.5 / 1351.0) and 'cut short' in note
     nodex = {'READ-MDE': 'SLOW', 'REXPTIME': 1350.0}
