@@ -263,7 +263,6 @@ STAGE_HEADER_ALLOWLIST = frozenset({
 #: A difference here cannot be repaired by copying header cards: the stages hold different data.
 STAGE_HEADER_DERIVED = frozenset({
     'SKYPED', 'SKYPEDSC', 'VELFRAME', 'HELIOVEL', 'VELCORR', 'SKYLR', 'SKYLRTMP', 'CHANNEL',
-    'SKYLTMPB', 'SKYLTMPG', 'SKYLTMPR',
 })
 
 

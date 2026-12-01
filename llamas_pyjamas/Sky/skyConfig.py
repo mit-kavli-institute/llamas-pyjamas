@@ -42,14 +42,6 @@ class SkySubtractConfig:
     bright_reject_percentile : float
         The faintest fibres below this percentile are dropped from the sky set
         (too noisy / dead).  Default 10.0.
-    mask_benchside_norm : bool
-        Before the percentile cut, divide each benchside's white light by its
-        throughput step (config ``sky_mask_benchside_norm``).  Default True.
-    mask_norm_percentile : float
-        Percentile of each benchside's white light that measures its level
-        (low, so the blank-sky population sets it, not the target).  Default 25.
-    mask_norm_clamp : float
-        Benchside factors are clipped to ``1 ± clamp``.  Default 0.3.
 
     # --- per-fibre OH scaling (skyScale) ---
     oh_sigdetect : float
@@ -114,12 +106,6 @@ class SkySubtractConfig:
     mask_method: str = "whitelight"
     sky_fiber_percentile: float = 60.0
     bright_reject_percentile: float = 10.0
-    # Divide each benchside's white light by its throughput step (a low percentile of the
-    # benchside relative to the median benchside) before the global percentile cut, so a
-    # fibre-batch / coating step or a calibration offset cannot exclude a whole benchside.
-    mask_benchside_norm: bool = True
-    mask_norm_percentile: float = 25.0
-    mask_norm_clamp: float = 0.3
 
     # per-fibre OH scaling
     oh_sigdetect: float = 5.0
@@ -191,11 +177,6 @@ class SkySubtractConfig:
                                            default=cls.sky_fiber_percentile)),
             bright_reject_percentile=float(get("sky_bright_reject_percentile",
                                                default=cls.bright_reject_percentile)),
-            mask_benchside_norm=bool(get("sky_mask_benchside_norm",
-                                         default=cls.mask_benchside_norm)),
-            mask_norm_percentile=float(get("sky_mask_norm_percentile",
-                                           default=cls.mask_norm_percentile)),
-            mask_norm_clamp=float(get("sky_mask_norm_clamp", default=cls.mask_norm_clamp)),
             oh_sigdetect=float(get("sky_oh_sigdetect", default=cls.oh_sigdetect)),
             oh_fwhm=float(get("sky_oh_fwhm", default=cls.oh_fwhm)),
             scale_window_pix=int(get("sky_scale_window", default=cls.scale_window_pix)),
@@ -229,8 +210,6 @@ class SkySubtractConfig:
                          "PCA residual components removed"),
             "SKYMASKP": (self.sky_fiber_percentile,
                          "Sky-fibre white-light percentile cut"),
-            "SKYBSNRM": (bool(self.mask_benchside_norm),
-                         "Sky mask: benchside-normalised white light"),
             "SKYDVORD": (self.scale_deriv_order,
                          "OH-scale derivative order (0=amp,1=+shift,2=+width)"),
             "SKYDVGAT": (self.scale_deriv_gate,

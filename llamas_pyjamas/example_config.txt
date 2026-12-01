@@ -31,9 +31,6 @@
 # mode and an exposure within dark_exptime_tolerance (default 0.10). See Bias/README.md.
 #dark_files = /path/to/dark1_mef.fits, /path/to/dark2_mef.fits, /path/to/dark3_mef.fits
 #dark_exptime_tolerance = 0.10
-# With no dark within that tolerance, use a dark at least this fraction as long as the
-# frame (longer is fine), scaled by exposure time (default 0.8; 0 disables).
-#dark_min_exptime_frac = 0.8
 
 #==============================================================================
 # COSMIC RAY REMOVAL
@@ -90,19 +87,6 @@ twilight_throughput = true
 #
 # Master switch (default true).
 edge_bias_dc_correction = true
-# linear (default): the stripes below and above the fibre stack are measured separately
-# and the bias is removed as a ramp in y (some cameras' bias slopes along y by an amount
-# that changes from frame to frame). dc: one constant for the whole extension.
-edge_bias_mode = linear
-# linear mode: also follow the bias curvature along y from unlit columns (green's red end,
-# pipeline x 2000-2045) where a dark was subtracted; in frames with no dark only for the
-# cameras listed in edge_bias_block_nodark. Calibration frames never use it. See Bias/README.md.
-edge_bias_block = true
-edge_bias_block_nodark = green1A
-# Second pass (default true): once the night's traces exist, redo bias-first on frames whose
-# stripe mask came from the master traces (or an earlier run's traces), before the flat
-# products are built. Makes a fresh run match a re-run. See Bias/README.md.
-bias_first_night_traces = true
 # Minimum distance (px) from any fibre for a pixel to count as unilluminated (default 20).
 edge_bias_min_distance = 20
 # Minimum unilluminated pixels needed, else the extension is skipped (default 500).
@@ -115,8 +99,7 @@ edge_bias_use_flat_mask = false
 edge_bias_flat_frac = 0.1
 #
 # QA: per-extension offsets are written to {extraction_output_dir}/edge_bias_levels.csv
-# and the EDGEDC, EDGENPIX, EDGEDMIN, EDGESRC header keywords (linear mode adds EDGEBOT,
-# EDGETOP, EDGEYB, EDGEYT and EDGESLP, the top-minus-bottom stripe difference).
+# and the EDGEDC, EDGENPIX, EDGEDMIN, EDGESRC header keywords.
 
 #calibration files to include
 red_flat_file = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/trace_flats/LLAMAS_2025-05-23T12_34_47.516_mef.fits
@@ -207,23 +190,14 @@ refine_arc = true               # [standard setup] per-fibre xshift refinement
 # refine_arc_channels = red,green,blue
 #
 # Method:
-#   2d (default)  - 2D Legendre surface xshift(x, fibre) per camera fitted to all arc
-#                   peaks, plus a small per-fibre perturbation, measured on the night's
-#                   own arcs (below).
-#   perfiber      - independent per-fibre cubic on the PACKAGED reference arc's lines
-#                   (July 2026). It cannot follow changes since then: on 2026-10-01 blue
-#                   4A's solution was tilted by +6.3 -> -6.1 A along the slit, leaving
-#                   sky residual arcs in that camera.
-refine_arc_method = 2d
+#   perfiber (default) - independent per-fibre cubic on the identified arc lines.
+#   2d                 - 2D Legendre surface xshift(x, fibre) per camera fitted to
+#                        all arc peaks, plus a small per-fibre perturbation.
+# refine_arc_method = 2d
 #
 # 2d method: measure line centroids on the same-night arcs ({red,green,blue}_arc_file)
-# rather than the packaged reference arc (default true).
-refine_arc_use_night_arcs = true
-#
-# A camera whose night-arc fit rms exceeds this (px) falls back to the reference arc
-# solution, if that fits the same night-arc lines better (default 1.0; none disables).
-# Red 4A, whose arc lines fit at ~1.2-1.4 px either way, falls back on 2026-10-01.
-# arc_2d_max_rms = 1.0
+# rather than the packaged reference arc, which can be offset by a few px.
+# refine_arc_use_night_arcs = true
 #
 # 2d-method tuning (defaults shown; all optional):
 # arc_surface_order_x = 3          # Legendre order along dispersion (x)
@@ -265,17 +239,6 @@ wave_frame = heliocentric
 #==============================================================================
 # Base sky model (skyModel_1d), which the framework below refines. Leave True.
 sky_subtract = True
-# Scale the base sky to each fibre by the wavelength SHAPE of its fibre-flat correction
-# C_f(lambda) times its scalar twilight throughput, instead of the scalar alone (default true;
-# C_f's own level carries the lamp pattern). The dichroic edges move along the slit (blue 4550/4670 A:
-# C ~0.3 at the slit ends vs ~1.7 mid-slit), which a scalar cannot follow: it over-subtracts
-# the slit ends there. The fibre flat is then built before science extraction. C_f is checked
-# first (sane values, matching the scalar throughput's scale); failing fibres or cameras fall
-# back to the scalar throughput with a warning. See Sky/skyThroughput.py.
-# sky_vector_throughput = true
-# Optional: another night's fibre_flat_corrections.fits. A camera whose C_f shape differs from
-# it by more than 10% (C should change little from night to night) falls back to the scalar.
-# fibre_flat_reference = /path/to/other_night/extractions/flat/fibre_flat_corrections.fits
 
 # Which fibres build the sky model (base model and PCA basis):
 #   stratified    (default) the faintest fibres in several bins along the slit.
@@ -323,13 +286,8 @@ sky_empirical_2d = false              # master switch for the empirical 2D sky b
 # --- pkl-domain (xshift) OH sky-line refinement (Sky/skyLineRefine.py) ---
 sky_line_refine = true                # [standard setup] per-line OH refinement in the xshift domain;
 #                                     # when true the RSS-domain OH scaling is skipped.
-# sky_line_template = auto            # optional per-camera LSF-residual template:
-#                                     #   auto -> the packaged template (LUT/sky_line_templates/)
-#                                     #           nearest the frame's date, same extraction method;
-#                                     #   or a path, /path/to/line_template_{channel}.fits
-#                                     #           ({channel} -> green/red/blue), e.g. one you built with
-#                                     #           python -m llamas_pyjamas.Sky.skyLineTemplate build.
-#                                     # The file used is recorded in SKYLTMPG / SKYLTMPR / SKYLTMPB.
+# sky_line_template = /path/to/calib/line_template_{channel}.fits   # optional per-camera
+#                                     # LSF-residual template ({channel} -> green/red/blue).
 # sky_skip_oh_scale =                 # override: skip the RSS-domain OH scaling (defaults to sky_line_refine)
 
 # Advanced sky-subtraction framework on the *_FF.fits files (source masking, OH scaling,
