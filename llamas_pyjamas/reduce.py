@@ -84,7 +84,7 @@ from llamas_pyjamas.Sky.skyLlamas import skyModel_1d
 from llamas_pyjamas.Utils.recipes import (EXTRACT_METHODS, check_recipe, copy_extraction_method,
                                           normalise_method, read_recipe_sidecar, recipe_problem,
                                           run_extraction_method, sidecar_path)
-from llamas_pyjamas.Flat.fibreFlat import (FFVER,
+from llamas_pyjamas.Flat.fibreFlat import (FFVER, FFVER_CHANGES, FIBRE_FLAT_SHAPES,
                                            compute_fibre_flat_lamp_only,
                                            compute_fibre_flat_twilight,
                                            reduce_twilights, load_twilights,
@@ -698,6 +698,10 @@ def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
         print(f"Using twilight flat(s): {summary}")
         logger.info(f"Twilight flats (per colour): {summary}")
         twi_extractions = None
+        # Checked before the try: a typo must stop the run, not fall back to the lamp flat.
+        ff_shape = str(config.get('fibre_flat_shape', 'twilight')).strip().lower()
+        if ff_shape not in FIBRE_FLAT_SHAPES:
+            raise ValueError(f"fibre_flat_shape = {ff_shape!r}: use one of {FIBRE_FLAT_SHAPES}")
         try:
             # The twilights reduced after the flat stage, each camera from its colour's
             # file (the same reduction the RSS throughput used).
@@ -716,10 +720,12 @@ def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
                 twi_extractions, smooth_models_file, flat_field_dir,
                 integration_range=config.get('fibre_flat_integration_range'),
                 poly_order=config.get('fibre_flat_poly_order', None),
+                shape=ff_shape,
                 header_extra={f'TWIFIL{c[0].upper()}': (os.path.basename(f), f'{c} twilight flat')
                               for f, cs in files_to_colors.items() for c in cs},
             )
-            print(f"Fibre flat computed (twilight + lamp method; colours: {sorted(used_colors)})")
+            print(f"Fibre flat computed (twilight T_i, {ff_shape} colour shape; "
+                  f"colours: {sorted(used_colors)})")
         except Exception as e:
             if is_disk_full(e):
                 raise
@@ -2173,6 +2179,10 @@ def stale_products(extraction_path, flat_field_dir, arc_dir=None):
         header = fits.getheader(corr, 0)
         why = recipe_problem(header, 'lamp_flat' if header.get('METHOD') == 'lamp_only'
                              else 'twilight')
+        corr_ffver = int(header.get('FFVER', 2))
+        if not why and corr_ffver < FFVER:
+            why = (f"fibre flat FFVER {corr_ffver}, now {FFVER}: "
+                   f"{FFVER_CHANGES.get(corr_ffver + 1, 'older fibre flat')}")
         if why:
             stale.append((corr, why))
     for path in sorted(glob.glob(os.path.join(extraction_path, '*_RSS_*.fits'))):
@@ -2186,8 +2196,8 @@ def stale_products(extraction_path, flat_field_dir, arc_dir=None):
         if stage == 'base' and not has_tp:
             stale.append((path, "no FIBERMAP THRUPUT (the throughput its rows were divided by)"))
         elif stage != 'base' and ffver < FFVER:
-            stale.append((path, f"fibre flat FFVER {ffver}, now {FFVER}: the fibre throughput "
-                                f"was divided out twice"))
+            stale.append((path, f"fibre flat FFVER {ffver}, now {FFVER}: "
+                                f"{FFVER_CHANGES.get(ffver + 1, 'older fibre flat')}"))
     return stale
 
 

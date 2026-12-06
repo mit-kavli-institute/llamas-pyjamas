@@ -210,13 +210,15 @@ def apply_sensfunc(hdul: fits.HDUList, sensfunc: SensFunc,
         override = True
     elif sens_flat and sci_flat:
         # Both flat-fielded: they must also share the fibre-flat version. Before FFVER 2 the
-        # flat applied the fibre throughput twice, which a sensfunc absorbs only on average.
+        # flat applied the fibre throughput twice; before FFVER 3 each fibre's colour shape
+        # came from the lamp. A sensfunc absorbs either only on average over its fibres.
         sci_ffver = int(header.get('FFVER', 1))
         sens_ffver = int(sensfunc.meta.get('ffver', 1))
         if sci_ffver != sens_ffver:
             msg = (f'{name} was built from a standard flat-fielded at FFVER {sens_ffver}, but '
-                   f'the science is at FFVER {sci_ffver}: before FFVER 2 the fibre throughput '
-                   f'was divided out twice.')
+                   f'the science is at FFVER {sci_ffver}: the fibre flats differ (FFVER 2 '
+                   f'stopped dividing the throughput twice; FFVER 3 takes each fibre\'s colour '
+                   f'shape from the twilight).')
             if not allow_stage_mismatch:
                 raise SensfuncStageError(msg + ' Rebuild the sensfunc from a re-reduced standard.')
             logger.warning(msg + ' Proceeding (allow_stage_mismatch).')

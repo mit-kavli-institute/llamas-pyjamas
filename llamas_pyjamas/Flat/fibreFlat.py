@@ -64,10 +64,38 @@ TWILIGHT_DIP_PCT = 2.0
 TWILIGHT_NEIGHBOURS = 4
 TWILIGHT_UNCONFIRMED_MAX = 0.2
 
-# Version of the _FF products, stamped as FFVER. 2 (2026-11-14): the flat divides by
-# C_i / THRUPUT; before, it divided by C_i on top of the RSS throughput, which applied the
-# fibre throughput twice. A sensfunc must come from a standard at the same FFVER.
-FFVER = 2
+# Version of the _FF products (and of fibre_flat_corrections.fits), stamped as FFVER.
+# 2 (2026-11-14): the flat divides by C_i / THRUPUT; before, it divided by C_i on top of the
+# RSS throughput, which applied the fibre throughput twice.
+# 3 (2026-12-05): the colour shape W_i comes from the twilight (fibre_flat_shape = twilight),
+# not the lamp. A sensfunc must come from a standard at the same FFVER.
+FFVER = 3
+FFVER_CHANGES = {
+    2: "the fibre throughput was divided out twice",
+    3: "the fibre colour shape W_i came from the lamp flat, not the twilight",
+}
+
+# Twilight colour shape W_i (fibre_flat_shape = twilight). Each twilight fibre is divided by
+# the benchside median twilight (which removes the solar and telluric spectrum) and smoothed
+# by a running median of TWILIGHT_SHAPE_WINDOW pixels. Validated on oct26 against the night
+# sky: twilight matches each fibre's colour to 0.7-2.6% vs 1.9-5.2% for the lamp, with the 51
+# and 12 pixel windows equal (51 is steadier in faint blue twilight).
+TWILIGHT_SHAPE_WINDOW = 51
+# Pixels with a benchside reference below this fraction of its peak (dichroic roll-off, far
+# blue) or inside these bands are not measured. Deep telluric and solar features: there a
+# fibre-to-fibre difference in line width leaks through the ratio to the median fibre.
+TWILIGHT_SHAPE_MIN_REF_FRAC = 0.05
+TWILIGHT_SHAPE_MASK = (
+    (3925.0, 3980.0),     # solar Ca II H & K
+    (6860.0, 6960.0),     # O2 B band
+    (7160.0, 7340.0),     # H2O
+    (7585.0, 7710.0),     # O2 A band
+    (8120.0, 8350.0),     # H2O
+    (9290.0, 9680.0),     # H2O
+)
+# A fibre needs at least this fraction of its pixels measured, else it keeps the lamp W_i.
+TWILIGHT_SHAPE_MIN_VALID = 0.5
+FIBRE_FLAT_SHAPES = ('twilight', 'lamp')
 
 # RSS MASK bitmask flags written by apply_fibre_flat_to_rss (registry in File/llamasRSS.py)
 from llamas_pyjamas.File.llamasRSS import (  # noqa: E402
@@ -541,7 +569,10 @@ def compute_fibre_flat_lamp_only(smooth_models_file, output_dir):
     # Write corrections FITS
     output_path = os.path.join(output_dir, 'fibre_flat_corrections.fits')
     _write_corrections_fits(corrections, output_path, method='lamp_only',
-                            header_extra=_provenance(smooth_models_file, 'lamp_flat'))
+                            header_extra={'FFSHAPE': ('lamp', 'colour-shape source (no twilight)'),
+                                          'WSHAPE': ('lamp', 'colour shape W_i actually used'),
+                                          'FFVER': (FFVER, 'fibre-flat version'),
+                                          **_provenance(smooth_models_file, 'lamp_flat')})
     return output_path
 
 
@@ -1265,15 +1296,122 @@ def _compute_lamp_benchside_offsets(models):
     return offsets
 
 
+def _shape_label(n_twilight, n_fibres):
+    """WSHAPE value: 'twilight', 'lamp', or 'mixed' (some fibres on each)."""
+    if n_twilight == 0:
+        return 'lamp'
+    return 'twilight' if n_twilight == n_fibres else 'mixed'
+
+
+def _running_median_valid(values, window):
+    """Running median over the valid (finite) samples only, in sample order."""
+    out = np.full_like(values, np.nan, dtype=float)
+    ok = np.isfinite(values)
+    if ok.sum() > window:
+        out[ok] = median_filter(values[ok], window, mode='nearest')
+    elif ok.any():
+        out[ok] = np.median(values[ok])
+    return out
+
+
+def _ti_window(wave_arr, channel, integration_range):
+    """The T_i integration window: the configured range, else the central 80% of the waves."""
+    if integration_range and channel in integration_range:
+        return tuple(integration_range[channel])
+    all_valid_w = wave_arr[np.isfinite(wave_arr) & (wave_arr > 0)]
+    if len(all_valid_w) == 0:
+        return 0.0, np.inf
+    w_range = np.max(all_valid_w) - np.min(all_valid_w)
+    return np.min(all_valid_w) + 0.1 * w_range, np.max(all_valid_w) - 0.1 * w_range
+
+
+def _twilight_shapes(twi_ext, fiber_ids, wave_arr, lamp_w, norm_window=(0.0, np.inf)):
+    """Each fibre's colour shape W_i from the twilight, on the lamp model's pixels.
+
+    ``twilight_i / median twilight of the benchside`` (the solar and telluric spectrum
+    divide out), masked where the reference is faint or inside TWILIGHT_SHAPE_MASK, then a
+    running median of TWILIGHT_SHAPE_WINDOW pixels. Where the twilight measures, W_i is the
+    twilight's; across the masked bands and beyond the measured range it is interpolated
+    from the twilight by pixel (linear across a gap, constant past an end). Normalised to
+    mean 1 over ``norm_window`` (the T_i window, twilight wavelengths).
+
+    Returns ``(w_arr, use_twilight)``: ``use_twilight[i]`` False for a fibre left on its
+    lamp W_i (no twilight row, or under TWILIGHT_SHAPE_MIN_VALID of its pixels measured).
+    """
+    n_fibres = len(fiber_ids)
+    w_out = np.array(lamp_w, dtype=float, copy=True)
+    use = np.zeros(n_fibres, bool)
+    row_of = live_row_index(twi_ext.counts.shape[0], getattr(twi_ext, 'dead_fibers', []) or [])
+    rows = [row_of.get(int(fid)) for fid in fiber_ids]
+    have = [i for i, r in enumerate(rows) if r is not None]
+    if not have:
+        return w_out, use
+    tc_all = np.asarray(twi_ext.counts, float)[[rows[i] for i in have]]
+    tw_all = np.asarray(twi_ext.wave, float)[[rows[i] for i in have]]
+    tc_all = np.where(np.isfinite(tc_all) & (tc_all > 0), tc_all, np.nan)   # zero fill = no data
+    common_wave, reference = _compute_benchside_reference(np.nan_to_num(tc_all), tw_all)
+    if len(reference) == 0 or not np.any(np.isfinite(reference)):
+        return w_out, use
+    ref_peak = np.nanmax(median_filter(np.nan_to_num(reference), TWILIGHT_SHAPE_WINDOW,
+                                       mode='nearest'))
+    n_mismatch = 0
+    for k, i in enumerate(have):
+        tw, tc = tw_all[k], tc_all[k]
+        lw = wave_arr[i]
+        # Pixel space throughout: the correction is divided into the RSS column by column
+        # (apply_fibre_flat_to_rss), and the twilight, lamp model and science share the
+        # detector columns. Wavelengths (the twilight's own) only place the reference and
+        # the masks: the lamp model's WAVE can be off by tens of A (blue 1A, oct26 night 1).
+        if tc.size != lw.size:
+            n_mismatch += 1
+            continue
+        ref = np.interp(tw, common_wave, reference, left=np.nan, right=np.nan)
+        valid = (np.isfinite(tw) & (tw > 0) & np.isfinite(tc) & np.isfinite(ref)
+                 & (ref > TWILIGHT_SHAPE_MIN_REF_FRAC * ref_peak))
+        for lo, hi in TWILIGHT_SHAPE_MASK:
+            valid &= ~((tw > lo) & (tw < hi))
+        if valid.sum() < TWILIGHT_SHAPE_MIN_VALID * np.sum(np.isfinite(tw) & (tw > 0)):
+            continue
+        ratio = np.where(valid, tc / np.where(valid, ref, 1.0), np.nan)
+        smooth = _running_median_valid(ratio, TWILIGHT_SHAPE_WINDOW)
+        good_l = np.isfinite(lw) & (lw > 0)
+        if good_l.sum() < 10:
+            continue
+        # Measured pixels take the twilight's value; unmeasured ones (masked bands, faint
+        # edges) are interpolated from it by pixel (linear across a gap, constant past an
+        # end). No lamp structure is borrowed: on oct26 the lamp shape had 2-4x excursions in
+        # exactly those places (red 4A H2O bands, dichroic edges).
+        pix = np.arange(lw.size)
+        okv = valid & np.isfinite(smooth)
+        if okv.sum() < 10:
+            continue
+        wi = np.array(lamp_w[i], dtype=float, copy=True)
+        wi[good_l] = np.interp(pix[good_l], pix[okv], smooth[okv])
+        # mean 1 over the measured pixels of the T_i window, so C_i = T_i x W_i carries T_i
+        # there whatever the unmeasured edges (held constant) do
+        nw = good_l & okv & (tw >= norm_window[0]) & (tw <= norm_window[1])
+        m = np.nanmean(wi[nw]) if nw.sum() > 10 else np.nanmean(wi[good_l])
+        if not (np.isfinite(m) and m > 0):
+            continue
+        w_out[i] = wi / m
+        use[i] = True
+    if n_mismatch:
+        logger.warning(f"Twilight colour shape: {n_mismatch} fibre(s) whose twilight row length "
+                       f"differs from the lamp model's keep the lamp shape")
+    return w_out, use
+
+
 def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
                                 output_dir, integration_range=None,
-                                poly_order=None, header_extra=None):
-    """Compute fibre-to-fibre flat using twilight spatial + lamp wavelength shape.
+                                poly_order=None, header_extra=None, shape='twilight'):
+    """Compute fibre-to-fibre flat: twilight throughput T_i x colour shape W_i.
 
     For each benchside:
     1. Integrate twilight flux per fibre to get spatial throughput ``T_i``.
-    2. Compute wavelength shape ``W_i(λ) = smooth_i / S̄_bs``,
-       normalised to mean 1.0.
+    2. Compute the colour shape ``W_i(λ)``, normalised to mean 1.0:
+       ``shape='twilight'`` (default): from the twilight itself (:func:`_twilight_shapes`),
+       per fibre falling back to the lamp where the twilight is too thin;
+       ``shape='lamp'``: ``smooth_i / S̄_bs`` of the lamp smooth models.
     3. Combine: ``C_i(λ) = T_i × W_i(λ)``.
 
     Parameters
@@ -1293,9 +1431,12 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
     corrections_file : str
         Path to ``fibre_flat_corrections.fits``.
     """
-    logger.info("Computing fibre flat: Twilight + Lamp method")
+    if shape not in FIBRE_FLAT_SHAPES:
+        raise ValueError(f"fibre_flat_shape must be one of {FIBRE_FLAT_SHAPES}, not {shape!r}")
+    logger.info(f"Computing fibre flat: twilight T_i, {shape} colour shape W_i")
 
     models = _load_smooth_models(smooth_models_file)
+    shape_used = {}          # {ext_name: (n twilight-shape fibres, n fibres)}
     twi_extractions = twilight_extractions['extractions']
     twi_metadata = twilight_extractions['metadata']
 
@@ -1355,16 +1496,7 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
                                     getattr(twi_ext, 'dead_fibers', []) or [])
 
             # Determine integration window
-            if integration_range and channel in integration_range:
-                w_lo, w_hi = integration_range[channel]
-            else:
-                all_valid_w = wave_arr[np.isfinite(wave_arr) & (wave_arr > 0)]
-                if len(all_valid_w) > 0:
-                    w_range = np.max(all_valid_w) - np.min(all_valid_w)
-                    w_lo = np.min(all_valid_w) + 0.1 * w_range
-                    w_hi = np.max(all_valid_w) - 0.1 * w_range
-                else:
-                    w_lo, w_hi = 0, np.inf
+            w_lo, w_hi = _ti_window(wave_arr, channel, integration_range)
 
             # Integrate twilight per fibre
             for fid in fiber_ids:
@@ -1460,6 +1592,20 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
 
             w_arr[i] = wi
 
+        # ── Twilight colour shape (lamp W_i kept for fibres the twilight cannot measure) ──
+        n_twi_shape = 0
+        if shape == 'twilight' and ext_name in twi_lookup:
+            w_arr, use_twi = _twilight_shapes(
+                twi_lookup[ext_name], fiber_ids, wave_arr, w_arr,
+                norm_window=_ti_window(wave_arr, channel, integration_range))
+            n_twi_shape = int(use_twi.sum())
+            if n_twi_shape < len(fiber_ids):
+                logger.info(f"  {ext_name}: {len(fiber_ids) - n_twi_shape} fibre(s) keep the "
+                            f"lamp colour shape (twilight too thin)")
+        elif shape == 'twilight':
+            logger.info(f"  {ext_name}: no twilight; lamp colour shape W_i")
+        shape_used[ext_name] = (n_twi_shape, len(fiber_ids))
+
         # ── Compute T_i from gradient-corrected integrals ──
         benchside_str = f"{bench}{side}"
         channel_ints = channel_integrals.get(channel, {})
@@ -1545,7 +1691,11 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
             'fibre_flags': fibre_flags,
             # TODO: populate from twilight/lamp photon noise when available
             'correction_var': np.zeros_like(corr_arr),
-            'header': {**_ti_header(t_i.values(),
+            'header': {'WSHAPE': (_shape_label(*shape_used[ext_name]),
+                                  'source of the colour shape W_i'),
+                       'NWLAMP': (shape_used[ext_name][1] - shape_used[ext_name][0],
+                                  'fibres with the lamp colour shape W_i'),
+                       **_ti_header(t_i.values(),
                                     0 if ext_name in lamp_only_benchsides else n_fallback),
                        **_narrow_cards(w_arr, wave_arr),
                        **(_twilight_dip_cards(w_arr, wave_arr, fiber_ids, twi_lookup[ext_name])
@@ -1614,10 +1764,21 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
     else:
         logger.info("Twilight method: all benchsides used twilight T_i")
 
+    n_twi = sum(a for a, _ in shape_used.values())
+    n_all = sum(b for _, b in shape_used.values())
+    lamp_shape_bs = sorted(e for e, (a, _) in shape_used.items() if a == 0)
+    if shape == 'twilight' and lamp_shape_bs:
+        logger.warning(f"Twilight colour shape: {len(lamp_shape_bs)} benchside(s) kept the lamp "
+                       f"W_i (no usable twilight): {','.join(lamp_shape_bs)}",
+                       extra={'summarised': True})
     output_path = os.path.join(output_dir, 'fibre_flat_corrections.fits')
     _write_corrections_fits(
         corrections, output_path, method='twilight',
-        header_extra={**_provenance(smooth_models_file, 'twilight'),
+        header_extra={'FFSHAPE': (shape, 'requested colour-shape source (fibre_flat_shape)'),
+                      'WSHAPE': (_shape_label(n_twi, n_all), 'colour shape W_i actually used'),
+                      'NWLAMP': (n_all - n_twi, 'fibres with the lamp colour shape W_i'),
+                      'FFVER': (FFVER, 'fibre-flat version'),
+                      **_provenance(smooth_models_file, 'twilight'),
                       'LAMPONLY': (lamp_fallback_str,
                                    'benchsides using lamp-only T_i fallback'),
                       'NTWIBS': (len(twilight_benchsides),
@@ -1675,6 +1836,7 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
     corr_lookup = {}  # ext_name → {'fiber_ids', 'correction', 'wave', 'flags', 'correction_var'}
     with fits.open(corrections_file) as corr_hdul:
         corr_method = corr_hdul[0].header.get('METHOD', 'unknown')
+        corr_wshape = str(corr_hdul[0].header.get('WSHAPE', 'lamp'))
         if corr_hdul[0].header.get('FIBIDS') != 'physical':
             raise CalibrationRecipeError(
                 f"{os.path.basename(corrections_file)} labels fibres by extraction row, not "
@@ -1861,7 +2023,8 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
                                       'Fibre flat corrections file')
         primary.header['FFMETHD'] = (corr_method, 'Fibre flat method')
         primary.header['RSSSTAGE'] = ('ff', 'RSS processing stage (see rss_stage)')
-        primary.header['FFVER'] = (FFVER, 'Fibre-flat version (2: divides by C_i/THRUPUT)')
+        primary.header['FFVER'] = (FFVER, 'Fibre-flat version (3: twilight colour shape)')
+        primary.header['FFWSHAPE'] = (corr_wshape, 'fibre colour shape W_i source')
         primary.header['HISTORY'] = (f'Fibre flat applied: {n_applied} fibres '
                                      f'corrected ({corr_method})')
         primary.header['FFNSKIP'] = (n_skipped, 'fibres without a fibre-flat correction')

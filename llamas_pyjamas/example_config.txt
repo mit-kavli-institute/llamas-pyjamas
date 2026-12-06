@@ -135,6 +135,14 @@ twilight_flat =  /Users/slh/Library/CloudStorage/Box-Box/slhughes/Llamas_Commiss
 #green_twilight_flat = /path/to/green_twilight_mef.fits
 #blue_twilight_flat = /path/to/blue_twilight_mef.fits
 
+# Where each fibre's colour shape W_i(lambda) in the fibre flat comes from:
+#   twilight  (default) the same-night twilight: each fibre / the median fibre, telluric and
+#             solar bands bridged, 51-px running median. Matched the night sky 2-4x better
+#             than the lamp on oct26 (a short LDLS flat can have the wrong colour per fibre).
+#             Fibres or cameras the twilight cannot measure keep the lamp shape (WSHAPE/NWLAMP).
+#   lamp      the LDLS lamp smooth models (the behaviour before FFVER 3).
+# fibre_flat_shape = twilight
+
 
 #science files to reduce
 science_files = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/LLAMAS_2025-05-23T00_51_25.019_mef.fits
