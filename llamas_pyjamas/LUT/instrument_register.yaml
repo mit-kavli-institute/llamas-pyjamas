@@ -87,11 +87,11 @@ events:
 products:
   reference_arc:
     - id: refarc_2026-07-10
-      file: reference_arcs/refarc_2026-07-10.fits      # planned: slim conversion of the pickle below
+      file: reference_arcs/refarc_2026-07-10.fits      # slim conversion of the pickle below
       valid_from: null
       valid_to: 2026-09-23
-      built: 2026-07-10
-      status: planned
+      built: 2026-07-10                       # pickle; slim conversion 2026-12-05
+      status: live                            # round trip: xshift 9e-13 px, wave 8e-11 A
       archive:
         url: https://mit-kavli.box.com/s/v4kwlsx02nevnv5nw3p1i58lsxxoowe6
         file: LLAMAS_reference_arc.pkl
@@ -106,8 +106,15 @@ products:
       file: reference_arcs/refarc_2026-09-23.fits
       valid_from: 2026-09-23
       valid_to: null
-      status: planned
+      built: 2026-12-05
+      status: live                            # not yet tested in a full reduction (reference_arc = auto)
       frame_from: refarc_2026-07-10            # same xshift frame and wavelength map
+      method: >
+        refarc_2026-07-10 refined by refineArcX2D (epoch_bootstrap multi, 9 anchors) on the
+        night-1 SLOW arc extracted with night-1 twilight traces (reduced_v2); arc spectra
+        and trace y stored from that arc. 24/24 cameras night_arc. Knot step 32 px stores the
+        refined xshift to <= 0.006 px. Blue 1A -33.8 px; blue 4A +8.1 px with a +17.9 px ramp.
+        Built by jobs/tmp/oct26_session/build_slim_refs.py.
       archive: null                           # TODO: full arc extraction on Box once built
       source:
         arc: LLAMAS_2026-09-30_18-17-21.6_CAL24_mef.fits    # SLOW arc, oct26 night 1
