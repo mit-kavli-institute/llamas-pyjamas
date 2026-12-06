@@ -387,6 +387,78 @@ def _reference_fit_rms(detections, xshift, identity, ref_line_xshift, x, match_t
     return _pooled_rms(resids)
 
 
+def _xcorr_bootstrap(old_row, new_row, x):
+    """Old-frame pixel as a function of new-frame pixel for one fibre.
+
+    Cross-correlates the reference-arc spectrum (``old_row``) against the
+    night-arc spectrum (``new_row``) with a quadratic stretch. Returns the
+    monotonic mapping, or None if the cross-correlation fails.
+    """
+    old_spec = np.nan_to_num(interpolateNaNs(old_row), nan=0.0, posinf=0.0, neginf=0.0)
+    new_spec = np.nan_to_num(interpolateNaNs(new_row), nan=0.0, posinf=0.0, neginf=0.0)
+    if np.std(old_spec) == 0 or np.std(new_spec) == 0:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            success, shift, stretch, stretch2, _, _, _ = \
+                xcorr_shift_stretch(old_spec, new_spec, stretch_func='quadratic')
+    except Exception:
+        return None
+    if success != 1:
+        return None
+    boot = x * stretch + x ** 2 * stretch2 + shift
+    return boot if _monotonic(boot) else None
+
+
+def _bootstrap_multi(old_counts, new_counts, n_fibers, fc, x, n_anchors=9):
+    """Epoch bootstrap measured at several fibres along the slit.
+
+    A detector that is rotated relative to the reference epoch shifts the
+    arc lines by an amount that changes linearly along the slit, so a single
+    shift measured at REF_FIBER leaves the slit ends several px off and pass-1
+    matching fails there. This measures the mapping at ``n_anchors`` fibres
+    spread along the slit (stepping one or two fibres off a dead anchor) and
+    fits it, at every column, as linear in the fibre coordinate ``fc``.
+    Anchors more than 3x the scaled MAD (and at least 1 px) off the fit are
+    dropped and the fit repeated.
+
+    Returns ``(slope, intercept, anchor_fc, anchor_maps, keep)`` where the
+    mapping for fibre i is ``slope * fc[i] + intercept``, or None if fewer
+    than three anchors succeed.
+    """
+    lo, hi = 5, n_fibers - 6
+    if hi - lo < 2 * n_anchors:
+        return None
+    rows, coords = [], []
+    for a in np.linspace(lo, hi, n_anchors).round().astype(int):
+        for d in (0, 1, -1, 2, -2):
+            f = a + d
+            if not 0 <= f < n_fibers:
+                continue
+            boot = _xcorr_bootstrap(old_counts[f, :], new_counts[f, :], x)
+            if boot is not None:
+                rows.append(boot)
+                coords.append(fc[f])
+                break
+    if len(rows) < 3:
+        return None
+    maps = np.array(rows)
+    c = np.array(coords)
+    keep = np.ones(c.size, dtype=bool)
+    for _ in range(3):
+        slope, intercept = np.polyfit(c[keep], maps[keep], 1)
+        dev = np.median(np.abs(maps - (slope[None, :] * c[:, None]
+                                       + intercept[None, :])), axis=1)
+        thresh = max(1.0, 3.0 * 1.4826 * np.median(dev[keep]))
+        new_keep = dev < thresh
+        if new_keep.sum() < 3 or np.array_equal(new_keep, keep):
+            break
+        keep = new_keep
+    slope, intercept = np.polyfit(c[keep], maps[keep], 1)
+    return slope, intercept, c, maps, keep
+
+
 def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None,
                  surface_order_x=3, surface_order_fiber=2,
                  perturb_order=0, perturb_min_lines=8, perturb_shrink_lines=5.0,
@@ -396,7 +468,8 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                  sigdetect=5.0, fwhm=4.0, line_source=None, detection_cache=None,
                  edge_extrap='linear', harvest_lines=True, harvest_sigdetect=3.0,
                  harvest_min_cameras=3, harvest_tol=2.0,
-                 camera_max_rms=1.0, camera_min_coverage=0.8):
+                 camera_max_rms=1.0, camera_min_coverage=0.8,
+                 epoch_bootstrap='multi', bootstrap_anchors=9, save_path=None):
     """Hybrid per-camera 2D surface + per-fibre perturbation xshift refinement.
 
     Saves ``<input>_refined2d.pkl`` (same conventions as refineArcX) and
@@ -420,7 +493,23 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
         arc-line residual rms exceeds this (px) is reverted to the reference
         solution, provided that solution fits the same night-arc lines better on
         at least ``camera_min_coverage`` as many lines. None disables the gate.
+    epoch_bootstrap ('multi' or 'single'): with a line_source, how the pass-1
+        epoch offset is measured. 'single' cross-correlates REF_FIBER only and
+        applies that mapping to every fibre. 'multi' (default) measures it at
+        ``bootstrap_anchors`` fibres along the slit and fits it as linear in
+        the fibre coordinate, which follows a detector rotated in its plane
+        (blue 4A after the September 2026 replacement, ~0.53 deg, a ~17 px
+        ramp along the slit). 'multi' falls back to 'single' when fewer than
+        three anchors cross-correlate.
+    save_path (str, optional): write the refined solution here as a slim
+        reference (FITS, full pixel sampling) and return the path. Also the
+        behaviour when the input is a slim reference path. Default (pickle
+        input, no save_path): the legacy ``*_refined2d.pkl`` next to the input.
     """
+    epoch_bootstrap = str(epoch_bootstrap).strip().lower()
+    if epoch_bootstrap not in ('multi', 'single'):
+        raise ValueError(f"epoch_bootstrap must be 'multi' or 'single', "
+                         f"got {epoch_bootstrap!r}")
     # Accept either a pickle path or an already-loaded arcdict. The dict form
     # (operated on in place, returned instead of saved) lets callers run many
     # refinements without disk I/O — e.g. a parameter sweep.
@@ -428,7 +517,8 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
         arcdict = arc_extraction_shifted_pickle
         _save_result = False
     else:
-        arcdict = extract.ExtractLlamas.loadExtraction(arc_extraction_shifted_pickle)
+        from llamas_pyjamas.Arc.slimReference import load_arc
+        arcdict = load_arc(arc_extraction_shifted_pickle)   # pickle or slim FITS
         _save_result = True
     arcspec = arcdict['extractions']
     metadata = arcdict['metadata']
@@ -446,6 +536,14 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                               if resid_pix is not None else np.array([])),
             })
 
+    # Where each camera's final solution came from, (status, night-arc file):
+    # 'night_arc' refined on the night's arc; 'reverted' night arc rejected by the
+    # camera gate, epoch reference kept; 'reference' no night arc for this camera
+    # (refined on the reference's own spectra: with a slim reference, which holds
+    # only anchor spectra, that leaves the epoch solution unchanged); 'skipped'
+    # placeholder camera. Stored as arcdict['wavesrc'] and in the slim output.
+    wavesrc = dict(arcdict.get('wavesrc') or {})
+
     for channel in (channels if channels is not None else ['red', 'green', 'blue']):
         ref_ext = ARC_REF_EXT[channel]
         naxis1 = arcspec[ref_ext].xshift.shape[1]
@@ -453,8 +551,15 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
 
         catalog_pixels = _load_peak_catalog(channel, use_unidentified_peaks,
                                             blend_min_sep=blend_min_sep)
-        ref_xshift = arcspec[ref_ext].xshift[REF_FIBER, :]
-        ref_wave = arcspec[ref_ext].wave[REF_FIBER, :]
+        # The xshift frame: a slim reference carries it explicitly (fibre 150 of
+        # the 4A camera in the epoch that defined it), so it stays fixed even when
+        # this epoch's 4A camera solution has moved; a full pickle defines it from
+        # its own reference fibre, as before.
+        if channel in (arcdict.get('frame') or {}):
+            ref_xshift, ref_wave = arcdict['frame'][channel]
+        else:
+            ref_xshift = arcspec[ref_ext].xshift[REF_FIBER, :]
+            ref_wave = arcspec[ref_ext].wave[REF_FIBER, :]
         # Catalog positions expressed in the reference xshift frame (mirrors
         # refineArcX's ref_line_xshift construction).
         ref_line_xshift = np.interp(catalog_pixels, x, ref_xshift)
@@ -543,6 +648,7 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                 print(f"  {cam}: placeholder/unusable — skipped")
                 for i in range(nfibers):
                     _qa(channel, bench, side, i, 'skipped_placeholder')
+                wavesrc[(channel, str(bench), side)] = ('skipped', '')
                 continue
 
             fc = _fiber_coords(arcspec[fits_ext], nfibers, cam)
@@ -554,6 +660,8 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
             det_counts = counts
             n_det_fibers = nfibers
             boot_t = None  # old-frame pixel as a function of new-frame pixel
+            boot_lin = None  # (slope, intercept): per-fibre map = slope*fc + intercept
+            cam_src = ('reference', '')
             if src_dict is not None:
                 j = src_lookup.get((str(bench), side))
                 src_counts = (src_dict['extractions'][j].counts
@@ -564,28 +672,37 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                           f"using reference-arc spectra for this camera")
                 else:
                     det_counts = src_counts
+                    cam_src = ('night_arc', os.path.basename(str(
+                        getattr(src_dict['extractions'][j], 'fitsfile', '') or '')))
                     n_det_fibers = min(nfibers, src_counts.shape[0])
                     rf = min(REF_FIBER, n_det_fibers - 1)
-                    old_spec = np.nan_to_num(interpolateNaNs(counts[rf, :]),
-                                             nan=0.0, posinf=0.0, neginf=0.0)
-                    new_spec = np.nan_to_num(interpolateNaNs(src_counts[rf, :]),
-                                             nan=0.0, posinf=0.0, neginf=0.0)
-                    try:
-                        with warnings.catch_warnings():
-                            warnings.simplefilter('ignore')
-                            success, shift, stretch, stretch2, _, _, _ = \
-                                xcorr_shift_stretch(old_spec, new_spec,
-                                                    stretch_func='quadratic')
-                    except Exception:
-                        success = 0
-                    if success == 1:
-                        boot_t = x * stretch + x ** 2 * stretch2 + shift
-                        if not _monotonic(boot_t):
-                            boot_t = None
+                    boot_t = _xcorr_bootstrap(counts[rf, :], src_counts[rf, :], x)
+                    xc = naxis1 // 2
+                    if boot_t is not None:
+                        print(f"  {cam}: epoch bootstrap at fibre {rf}: "
+                              f"shift={boot_t[xc] - x[xc]:+.2f}px (centre column)")
+                    if epoch_bootstrap == 'multi':
+                        res = _bootstrap_multi(counts, src_counts, n_det_fibers,
+                                               fc, x, n_anchors=bootstrap_anchors)
+                        if res is None:
+                            print(f"  {cam}: multi-anchor bootstrap failed "
+                                  f"(< 3 anchors) — using the single-fibre one")
                         else:
-                            print(f"  {cam}: epoch bootstrap shift={shift:+.2f}px "
-                                  f"stretch={(stretch - 1) * 1e3:+.3f}e-3")
-                    if boot_t is None:
+                            slope, intercept, a_fc, a_maps, a_keep = res
+                            boot_lin = (slope, intercept)
+                            a_shift = a_maps[:, xc] - x[xc]
+                            fit_shift = slope[xc] * a_fc + intercept[xc] - x[xc]
+                            ramp = slope[xc] * (fc.max() - fc.min())
+                            rms = np.sqrt(np.mean((a_shift - fit_shift)[a_keep] ** 2))
+                            print(f"  {cam}: multi-anchor bootstrap, "
+                                  f"{int(a_keep.sum())}/{a_keep.size} anchors: "
+                                  f"centre shift {intercept[xc] - x[xc]:+.2f}px, "
+                                  f"ramp along slit {ramp:+.2f}px, "
+                                  f"anchor rms about line {rms:.3f}px")
+                            print(f"  {cam}: anchor shifts (px) "
+                                  + " ".join(f"{s:+.1f}" + ("" if k else "*")
+                                             for s, k in zip(a_shift, a_keep)))
+                    if boot_t is None and boot_lin is None:
                         print(f"  {cam}: bootstrap xcorr failed — assuming "
                               f"zero epoch offset for pass 1")
 
@@ -614,8 +731,14 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                 if detection_cache is not None:
                     detection_cache[cache_key] = detections
 
+            # xshift == x marks a fibre whose shiftArcX cross-correlation failed,
+            # except on the reference fibre (REF_FIBER of the channel's reference
+            # camera), which defines the xshift frame and has xshift == x by
+            # construction: that is a valid solution, not a failure.
             identity = np.array([np.allclose(orig_xshift[i], x)
                                  for i in range(nfibers)])
+            if fits_ext == ref_ext and REF_FIBER < nfibers:
+                identity[REF_FIBER] = False
 
             # ---- Pass 1: sample from fibres with a usable quadratic ----
             p_px, p_fc, p_t, p_w = [], [], [], []
@@ -626,9 +749,16 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                 if not _monotonic(orig_xshift[i]):
                     continue
                 pred = np.interp(ref_line_xshift, orig_xshift[i], x)
-                if boot_t is not None:
+                boot_i = None
+                if boot_lin is not None:
+                    boot_i = boot_lin[0] * fc[i] + boot_lin[1]
+                    if not _monotonic(boot_i):
+                        boot_i = None
+                if boot_i is None:
+                    boot_i = boot_t
+                if boot_i is not None:
                     # map old-frame predictions into the night arc's frame
-                    pred = np.interp(pred, boot_t, x)
+                    pred = np.interp(pred, boot_i, x)
                 mp, mt, mw = _match_lines(tcent, ecent, pred, ref_line_xshift,
                                           match_tol_pass1)
                 if mp.size:
@@ -763,12 +893,14 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
                           f"camera REVERTED to the reference arc solution")
                     for i in range(nfibers):
                         _qa(channel, bench, side, i, 'fallback_camera_rms')
+                    wavesrc[(channel, str(bench), side)] = ('reverted', cam_src[1])
                     continue
                 print(f"  {cam}: night-arc fit rms {new_rms:.2f}px > {camera_max_rms:.2f}px, "
                       f"but the reference solution is not better ({ref_rms:.2f}px on "
                       f"{ref_n} lines vs {new_n}) — keeping the night-arc solution")
             for i, status, kw in cam_qa:
                 _qa(channel, bench, side, i, status, **kw)
+            wavesrc[(channel, str(bench), side)] = cam_src
 
             n_identity_rescued = int(identity.sum())
             print(f"  {cam}: surface fit on {n_pass2 or n_pass1} samples "
@@ -781,6 +913,29 @@ def refineArcX2D(arc_extraction_shifted_pickle, channels=None, qa_collector=None
         src_dict = None
         src_lookup = {}
 
+    arcdict['wavesrc'] = wavesrc
+    _counts = {}
+    for st, _f in wavesrc.values():
+        _counts[st] = _counts.get(st, 0) + 1
+    print("  wavelength source per camera: "
+          + ", ".join(f"{k} {v}" for k, v in sorted(_counts.items())))
+    for (ch, b, s), (st, _f) in sorted(wavesrc.items()):
+        if st in ('reverted', 'reference') and _counts.get('night_arc'):
+            print(f"    {b}{s} {ch}: {st} (epoch reference solution, not this night's arc)")
+
+    if save_path is not None or (_save_result and isinstance(arc_extraction_shifted_pickle, str)
+                                 and arc_extraction_shifted_pickle.lower().endswith('.fits')):
+        # Slim output: the refined solution at full pixel sampling (exact), in
+        # the slim-reference format, written where the caller says (the run's
+        # output folder) instead of next to the input in LUT/.
+        from llamas_pyjamas.Arc.slimReference import build_slim
+        sv = save_path or arc_extraction_shifted_pickle.replace('.fits', '_refined2d.fits')
+        refid = (arcdict.get('primary_header') or {}).get('REFID', 'unknown')
+        print(f"Saving 2D-refined arc solution (slim, full sampling) to {sv}")
+        build_slim(arcdict, sv, refid=f"{refid}+night", frame=arcdict.get('frame'),
+                   knot_step=1, overwrite=True, wavesrc=wavesrc,
+                   source=f"refineArcX2D of {refid if refid != 'unknown' else 'input'}")
+        return sv
     if not _save_result:
         return arcdict
     sv = arc_extraction_shifted_pickle.replace('.pkl', '_refined2d.pkl')

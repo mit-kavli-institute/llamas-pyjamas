@@ -312,7 +312,8 @@ def skyModel_1d(science_extraction_file, color, sky_extraction_file=None, show_p
             else:
                 arc_path = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
             print(f"skyModel_1d: calibrating sky frame with {os.path.basename(arc_path)}")
-            arc_dict = ExtractLlamas.loadExtraction(arc_path)
+            from llamas_pyjamas.Arc.slimReference import load_arc
+            arc_dict = load_arc(arc_path)   # pickle or slim FITS
         sky_wvcal = arc.arcTransfer(sky_dict, arc_dict)
 
     sky = sky_wvcal['extractions']

@@ -626,7 +626,8 @@ def process_flat_field_complete(red_flat_file, green_flat_file, blue_flat_file,
 
     # Load the arc calibration
     logger.info(f"Loading arc calibration from {arc_calib_file}")
-    arc_dict = ExtractLlamas.loadExtraction(arc_calib_file)
+    from llamas_pyjamas.Arc.slimReference import load_arc
+    arc_dict = load_arc(arc_calib_file)   # pickle or slim FITS
 
     # if not is_wavelength_solution_useable(arc_dict):
     #     logger.critical(f"CRITICAL ERROR: Arc calibration file {arc_calib_file} is not useable.")
@@ -998,7 +999,8 @@ def process_pixel_flat_simple(red_flat_file, green_flat_file, blue_flat_file,
         raise FileNotFoundError(f"Arc calibration file not found: {arc_calib_file}")
 
     logger.info(f"Loading arc calibration from {arc_calib_file}")
-    arc_dict = ExtractLlamas.loadExtraction(arc_calib_file)
+    from llamas_pyjamas.Arc.slimReference import load_arc
+    arc_dict = load_arc(arc_calib_file)   # pickle or slim FITS
 
     logger.info(f"Loading combined flat extractions from {combined_flat_file}")
     flat_dict = ExtractLlamas.loadExtraction(combined_flat_file)

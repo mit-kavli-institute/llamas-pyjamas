@@ -294,12 +294,17 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     # 5. LUT reference arc check
     # ------------------------------------------------------------------
     if not config.get('generate_new_wavelength_soln'):
-        ref_arc = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
-        if not os.path.isfile(ref_arc):
+        try:
+            ref_arc, _ = resolve_reference_arc(config)
+        except Exception as exc:
+            errors.append(f"Reference arc: {exc}")
+            ref_arc = None
+        if ref_arc and not os.path.isfile(ref_arc):
             errors.append(
                 f"Reference arc not found: '{ref_arc}'. "
                 f"Set 'generate_new_wavelength_soln = true' and provide 'arc_file' to generate one, "
-                f"or place the reference arc pickle at the expected location."
+                f"or place the reference arc at the expected location "
+                f"(reference_arc = legacy | auto | <path>)."
             )
 
     # ------------------------------------------------------------------
@@ -863,6 +868,59 @@ def relative_throughput(shift_picklename, flat_picklename):
     return
 
 
+LEGACY_REFERENCE_ARC = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
+
+
+def _frame_date(path):
+    """UT date (YYYY-MM-DD) of a raw frame: DATE-OBS, else the LLAMAS_YYYY-MM-DD_ filename."""
+    try:
+        d = str(fits.getheader(path).get('DATE-OBS', '') or '').strip()
+        if len(d) >= 10:
+            return d[:10]
+    except Exception:
+        pass
+    m = re.search(r'LLAMAS_(\d{4}-\d{2}-\d{2})_', os.path.basename(str(path)))
+    return m.group(1) if m else None
+
+
+def resolve_reference_arc(config):
+    """Which reference arc this run starts from (config key ``reference_arc``).
+
+    - ``legacy`` (default): the packaged pickle LUT/LLAMAS_reference_arc.pkl.
+    - ``auto``: the slim reference the instrument register (LUT/instrument_register.yaml)
+      lists as valid on the science frames' date. All science frames must select the
+      same entry.
+    - a path: that file (slim FITS or extraction pickle).
+
+    Returns (path, label) where label is the register id or a short description.
+    """
+    choice = str(config.get('reference_arc', 'legacy') or 'legacy').strip()
+    if choice.lower() == 'legacy':
+        return LEGACY_REFERENCE_ARC, 'legacy pickle'
+    if choice.lower() != 'auto':
+        if not os.path.exists(choice):
+            raise FileNotFoundError(f"reference_arc = {choice}: file not found")
+        return choice, os.path.basename(choice)
+
+    from llamas_pyjamas.Utils.instrumentRegister import select_product, product_path
+    dates = sorted({d for d in (_frame_date(f) for f in _as_list(config.get('science_files')))
+                    if d})
+    if not dates:
+        raise ValueError("reference_arc = auto: no DATE-OBS (or dated filename) on the science frames")
+    picks = {}
+    for d in dates:
+        e = select_product('reference_arc', d)
+        if e is None:
+            raise ValueError(f"reference_arc = auto: the instrument register has no built "
+                             f"reference arc valid on {d}")
+        picks[e.get('id', e['file'])] = e
+    if len(picks) > 1:
+        raise ValueError(f"reference_arc = auto: science frames ({dates[0]} .. {dates[-1]}) span "
+                         f"several reference-arc epochs {sorted(picks)}; reduce them separately")
+    (rid, entry), = picks.items()
+    return product_path(entry), rid
+
+
 def correct_wavelengths(science_extraction_file, soln=None):
     """Transfer the wavelength solution onto a science extraction.
 
@@ -895,7 +953,8 @@ def correct_wavelengths(science_extraction_file, soln=None):
             print(f"correct_wavelengths: loading arc solution {arc_path}")
             logger.info(f"Loading arc solution {os.path.basename(arc_path)} "
                         f"(cached for subsequent calls)")
-            _cached_reference_arc = ExtractLlamas.loadExtraction(arc_path)
+            from llamas_pyjamas.Arc.slimReference import load_arc
+            _cached_reference_arc = load_arc(arc_path)   # pickle or slim FITS
             _cached_reference_arc_path = arc_path
         else:
             print(f"correct_wavelengths: using cached arc solution "
@@ -2991,10 +3050,18 @@ def main(config_path):
         config['arcdict'] = arcdict
 
     else:
-        arcdict = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
+        arcdict, _ref_label = resolve_reference_arc(config)
         if not os.path.exists(arcdict):
             raise FileNotFoundError(f"Reference arc file not found at {arcdict}")
+        print(f"Reference arc: {_ref_label} ({arcdict})")
+        logger.info(f"Reference arc: {_ref_label} ({arcdict})")
+        reporter.report('Reference arc', _ref_label)
         config['arcdict'] = arcdict
+        config['reference_arc_path'] = arcdict
+        # The pixel flat transfers the (unrefined) reference onto the flat; with a
+        # slim reference, give it the same file unless the user named one.
+        if not config.get('arc_calib_file') and arcdict != LEGACY_REFERENCE_ARC:
+            config['arc_calib_file'] = arcdict
         # NOTE: refine_arc dispatch happens AFTER trace selection (below),
         # because the 2d method can extract the night's own arc exposures
         # ({red,green,blue}_arc_file) as its line source, which needs traces.
@@ -3387,6 +3454,23 @@ def main(config_path):
                         _f = config.get(f'{_ch}_arc_file')
                         if _f and os.path.exists(_f):
                             night_arcs[_ch] = _f
+                    # Fallback ladder, rung 1: an arc from another night works (the
+                    # refinement only needs the detector state to be close), but say so.
+                    _sci_dates = sorted({d for d in (_frame_date(f) for f in
+                                                     _as_list(config.get('science_files'))) if d})
+                    for _ch, _f in night_arcs.items():
+                        _ad = _frame_date(_f)
+                        if _ad and _sci_dates:
+                            from datetime import date as _date
+                            _gap = min(abs((_date.fromisoformat(_ad) - _date.fromisoformat(s)).days)
+                                       for s in _sci_dates)
+                            if _gap > 1:
+                                _msg = (f"{_ch} arc {os.path.basename(_f)} is from {_ad}, "
+                                        f"{_gap} days from the science frames "
+                                        f"({_sci_dates[0]}..{_sci_dates[-1]}): not same-night")
+                                print(f"WARNING: {_msg}")
+                                logger.warning(_msg)
+                                reporter.note(f"⚠️  {_msg}")
                     if night_arcs:
                         arc_extract_dir = os.path.join(output_dir, 'arcs')
                         os.makedirs(arc_extract_dir, exist_ok=True)
@@ -3441,12 +3525,25 @@ def main(config_path):
                     use_unidentified_peaks=bool(config.get('arc_use_unidentified_peaks', True)),
                     blend_min_sep=float(config.get('arc_catalog_min_sep', 8)),
                     line_source=line_source,
+                    # 'multi': pass-1 epoch offset measured at several fibres and fit
+                    # linear along the slit (rotated detectors, e.g. blue 4A).
+                    epoch_bootstrap=str(config.get('arc_epoch_bootstrap', 'multi')),
+                    bootstrap_anchors=int(config.get('arc_bootstrap_anchors', 9)),
                     # A camera whose night-arc fit is worse than this (px) falls back
                     # to the reference arc solution when that fits the night arc better.
                     camera_max_rms=(None if str(config.get('arc_2d_max_rms', 1.0)).lower()
                                     in ('none', 'off', '0') else
-                                    float(config.get('arc_2d_max_rms', 1.0))))
+                                    float(config.get('arc_2d_max_rms', 1.0))),
+                    # Slim reference: write this run's refined solution into the run's
+                    # own arcs/ folder (slim FITS), never into LUT/.
+                    save_path=(os.path.join(output_dir, 'arcs', 'refined_arc_2d.fits')
+                               if isinstance(arcdict, str) and arcdict.lower().endswith('.fits')
+                               else None))
             else:
+                if isinstance(arcdict, str) and arcdict.lower().endswith('.fits'):
+                    raise ValueError("refine_arc_method = perfiber needs every fibre's arc "
+                                     "spectrum, which a slim reference does not carry; use "
+                                     "refine_arc_method = 2d or reference_arc = legacy")
                 from llamas_pyjamas.Arc.arcLlamas import refineArcX
                 print(f"Refining arc xshift with sub-pixel centroiding (channels: {ch_label})...")
                 arcdict = refineArcX(arcdict, channels=refine_channels,
