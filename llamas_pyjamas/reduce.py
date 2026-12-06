@@ -122,6 +122,7 @@ def get_input_files_from_config(config, file_keys=None):
       if file_keys is None:
           file_keys = ['science_files', 'slow_bias_file', 'fast_bias_file',
                        'red_flat_file', 'green_flat_file', 'blue_flat_file',
+                       'red_trace_file', 'green_trace_file', 'blue_trace_file',
                        'twilight_flat', 'red_twilight_flat',
                        'green_twilight_flat', 'blue_twilight_flat']
 
@@ -227,6 +228,7 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     # 4. File path existence checks
     # ------------------------------------------------------------------
     file_keys = ['science_files', 'red_flat_file', 'green_flat_file', 'blue_flat_file',
+                 'red_trace_file', 'green_trace_file', 'blue_trace_file',
                  'twilight_flat', 'red_twilight_flat', 'green_twilight_flat',
                  'blue_twilight_flat', 'dark_files']
     if config.get('generate_new_wavelength_soln') is True:
@@ -328,16 +330,38 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
 FLAT_KEYS = ('red_flat_file', 'green_flat_file', 'blue_flat_file')
 
 
+TRACE_KEYS = ('red_trace_file', 'green_trace_file', 'blue_trace_file')
+
+
+def trace_flat(config, channel):
+    """The frame a channel is traced from: ``{channel}_trace_file`` if set, else its flat.
+
+    A separate trace frame (e.g. a twilight) is used only for tracing; the pixel and fibre
+    flats still come from ``{channel}_flat_file``.
+    """
+    return config.get(f'{channel}_trace_file') or config.get(f'{channel}_flat_file')
+
+
 def missing_flat_files(config) -> list:
-    """The flat config keys that are unset or point at no file."""
-    return [key for key in FLAT_KEYS
-            if not config.get(key) or not os.path.exists(config.get(key))]
+    """The channels' trace-source keys (trace file, else flat) that are unset or missing."""
+    missing = []
+    for key in FLAT_KEYS:
+        channel = key.split('_')[0]
+        path = trace_flat(config, channel)
+        if not path or not os.path.exists(path):
+            missing.append(f'{channel}_trace_file' if config.get(f'{channel}_trace_file') else key)
+    return missing
 
 
 def night_flats(config) -> dict:
-    """``{channel: path}`` of the configured flats that exist, for shifted masters."""
-    return {key.split('_')[0]: config[key] for key in FLAT_KEYS
-            if config.get(key) and os.path.exists(config[key])}
+    """``{channel: path}`` of the frames each channel is traced from, for shifted masters."""
+    out = {}
+    for key in FLAT_KEYS:
+        channel = key.split('_')[0]
+        path = trace_flat(config, channel)
+        if path and os.path.exists(path):
+            out[channel] = path
+    return out
 
 
 def require_fingerprint(config) -> bool:
@@ -2294,6 +2318,7 @@ def trace_report_row(trace_source, validation_results=None):
 BIAS_FIRST_CALIBRATIONS = {
     'red_flat_file': 'flat', 'green_flat_file': 'flat', 'blue_flat_file': 'flat',
     'red_arc_file': 'arc', 'green_arc_file': 'arc', 'blue_arc_file': 'arc',
+    'red_trace_file': 'twilight', 'green_trace_file': 'twilight', 'blue_trace_file': 'twilight',
     'twilight_flat': 'twilight', 'red_twilight_flat': 'twilight',
     'green_twilight_flat': 'twilight', 'blue_twilight_flat': 'twilight',
 }
@@ -3213,19 +3238,23 @@ def main(config_path):
             print("Generating new traces...")
             logger.info("Stage: Generating new traces")
 
-            print("Validating flat field files...")
+            print("Validating trace frames...")
+            for _ch in ('red', 'green', 'blue'):
+                if config.get(f'{_ch}_trace_file'):
+                    print(f"  {_ch}: tracing from {os.path.basename(trace_flat(config, _ch))} "
+                          f"({_ch}_trace_file); flats still from {_ch}_flat_file")
             red_flat_validated = validate_and_fix_extensions(
-                config.get('red_flat_file'),
+                trace_flat(config, 'red'),
                 output_file=None,  # Fix in-place
                 backup=True
             )
             green_flat_validated = validate_and_fix_extensions(
-                config.get('green_flat_file'),
+                trace_flat(config, 'green'),
                 output_file=None,
                 backup=True
             )
             blue_flat_validated = validate_and_fix_extensions(
-                config.get('blue_flat_file'),
+                trace_flat(config, 'blue'),
                 output_file=None,
                 backup=True
             )

@@ -329,6 +329,20 @@ def test_missing_flat_files_names_the_keys(tmp_path):
     assert reduce.missing_flat_files(config) == ['green_flat_file', 'blue_flat_file']
 
 
+def test_trace_file_overrides_the_flat_for_tracing_only(tmp_path):
+    flat, twi = tmp_path / 'flat.fits', tmp_path / 'twi.fits'
+    flat.write_bytes(b''); twi.write_bytes(b'')
+    config = {f'{c}_flat_file': str(flat) for c in ('red', 'green', 'blue')}
+    config['blue_trace_file'] = str(twi)
+    assert reduce.trace_flat(config, 'blue') == str(twi)
+    assert reduce.trace_flat(config, 'red') == str(flat)
+    assert reduce.night_flats(config) == {'red': str(flat), 'green': str(flat), 'blue': str(twi)}
+    assert reduce.missing_flat_files(config) == []
+    config['green_trace_file'] = str(tmp_path / 'nope.fits')
+    assert reduce.missing_flat_files(config) == ['green_trace_file']
+    assert reduce.BIAS_FIRST_CALIBRATIONS['blue_trace_file'] == 'twilight'
+
+
 # --- set_aside_legacy_traces -----------------------------------------------------
 
 def test_set_aside_never_overwrites_a_backup(tmp_path):
