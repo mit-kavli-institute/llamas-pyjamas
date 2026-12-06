@@ -581,9 +581,13 @@ def test_propagation_base_ff_skysub_consolidate_promote(tmp):
         np.testing.assert_allclose(f['ERROR'].data, b['ERROR'].data / 2.0, rtol=1e-6)
         np.testing.assert_array_equal(s['ERROR'].data, f['ERROR'].data)       # copied, not grown
         assert not np.array_equal(s['SKYSUB'].data, f['SKYSUB'].data)         # regenerated
-        for ext in ('COUNTS', 'SKY', 'WAVE', 'FWHM'):
+        for ext in ('COUNTS', 'WAVE', 'FWHM'):
             np.testing.assert_array_equal(f[ext].data, b[ext].data)
             np.testing.assert_array_equal(s[ext].data, f[ext].data)
+        # SKY is divided by the fibre flat like SKYSUB (ec4d8e6, SKYFLAT), then carried
+        np.testing.assert_allclose(f['SKY'].data, b['SKY'].data / 2.0, rtol=1e-6)
+        assert f['SKY'].header['SKYFLAT']
+        np.testing.assert_array_equal(s['SKY'].data, f['SKY'].data)
         np.testing.assert_array_equal(s['FIBERMAP'].data['FIBER_ID'], b['FIBERMAP'].data['FIBER_ID'])
         # mask bits from base survive both stages
         for x in (f, s):
