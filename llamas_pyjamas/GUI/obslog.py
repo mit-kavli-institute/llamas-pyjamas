@@ -18,6 +18,10 @@ from astropy.table import Table
 import traceback
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qt5agg import NavigationToolbar2QT as NavigationToolbar
+
+from llamas_pyjamas.Utils.qtCursors import avoid_broken_cursors
+
+avoid_broken_cursors()
 from matplotlib.figure import Figure
 import matplotlib.pyplot as plt
 from matplotlib import use
