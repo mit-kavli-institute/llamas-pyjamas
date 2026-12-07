@@ -992,7 +992,7 @@ class ReduxSetupWindow(QtWidgets.QMainWindow):
                 self, 'LLAMAS Setup',
                 'The pyds9 package is required to talk to ds9:\n    pip install pyds9')
             return
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.BusyCursor)
         try:
             if self._ds9 is None:
                 self._ds9 = pyds9.DS9()   # attaches to a running ds9

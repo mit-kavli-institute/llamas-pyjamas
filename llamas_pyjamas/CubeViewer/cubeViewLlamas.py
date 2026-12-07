@@ -460,7 +460,7 @@ class CubeViewerWindow(QMainWindow):
         if not opts_dialog.exec():
             return
         opts = opts_dialog.options()
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             from llamas_pyjamas.Combine.superRSS import build_super_rss
             from llamas_pyjamas.Combine.cube import combine_field_cubes
@@ -479,7 +479,7 @@ class CubeViewerWindow(QMainWindow):
                     QMessageBox.StandardButton.No)
                 if answer != QMessageBox.StandardButton.Yes:
                     return
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
                 sr = build_super_rss(paths, plane='skysub')
             try:                                   # transparency is best-effort (needs a bright src)
                 sr.apply_scales(transparency_scales(sr))
@@ -488,7 +488,7 @@ class CubeViewerWindow(QMainWindow):
                 # systems, so combine all of them unscaled and say so.
                 QApplication.restoreOverrideCursor()
                 QMessageBox.warning(self, 'Combine', f'Combining WITHOUT transparency scaling:\n\n{exc}')
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             except Exception as exc:               # noqa: BLE001
                 logger.warning('transparency scaling skipped: %s', exc)
             cov_frac = opts.pop('coverage_frac', 0.0)
@@ -527,7 +527,7 @@ class CubeViewerWindow(QMainWindow):
         if not path:
             return
         from llamas_pyjamas.CubeViewer.cubeViewCube import CoaddCubeScene
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             scene = CoaddCubeScene.from_fits(path)
         except Exception as exc:                   # noqa: BLE001
@@ -559,7 +559,7 @@ class CubeViewerWindow(QMainWindow):
             self._report_ds9(exc)
             return
         sky = self.scene.cube.wcs.celestial.pixel_to_world(x - 1, y - 1)
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             spectra, fit = self.scene.optimal_spectrum(float(sky.ra.deg), float(sky.dec.deg))
         except Exception as exc:                   # noqa: BLE001
@@ -591,7 +591,7 @@ class CubeViewerWindow(QMainWindow):
             self._report_ds9(exc)
             return
         sky = self.scene.cube.wcs.celestial.pixel_to_world(x - 1, y - 1)
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             res = self.scene.anchor_to_gaia(float(sky.ra.deg), float(sky.dec.deg))
         except ImportError as exc:
@@ -646,7 +646,7 @@ class CubeViewerWindow(QMainWindow):
                                          500.0, 1)
         if not ok2:
             return
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             nb = self.scene.narrowband(line, half_width=hw)
         except Exception as exc:                   # noqa: BLE001
@@ -696,8 +696,11 @@ class CubeViewerWindow(QMainWindow):
         self._on_radius_changed(self.radius_spin.value())
 
     def load(self, path: str) -> None:
-        """Open an RSS and every channel sibling beside it."""
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        """Open an RSS and every channel sibling beside it.
+
+        The busy cursor throughout is BusyCursor, not WaitCursor: on macOS 26.7 with Qt 6.11,
+        setOverrideCursor(WaitCursor) segfaults inside Qt."""
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             scene = RSSScene.open(path)
         except Exception as exc:                       # noqa: BLE001 - report anything
@@ -808,7 +811,7 @@ class CubeViewerWindow(QMainWindow):
         if getattr(self.scene, 'hex_tiles', None) is not None:
             self.scene.hex_tiles = self.hex_box.isChecked()
 
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             image, wcs, meta = self.scene.collapse(wave_min, wave_max, channels)
         except Exception as exc:                       # noqa: BLE001
@@ -1030,7 +1033,7 @@ class CubeViewerWindow(QMainWindow):
             return
 
         from llamas_pyjamas.Flux.fluxCalibrate import check_calibration_target, flux_calibrate_file
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         n_ok, failures = 0, []
         try:
             for path in rss_paths:
@@ -1093,7 +1096,7 @@ class CubeViewerWindow(QMainWindow):
         if not self._require_file('Auto-register'):
             return
         from llamas_pyjamas.Utils.register import register_exposure
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             result = register_exposure(self._path)
         except Exception as exc:                  # noqa: BLE001
@@ -1119,7 +1122,7 @@ class CubeViewerWindow(QMainWindow):
         if not paths:
             return
         from llamas_pyjamas.Utils.register import register_exposures
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             results = register_exposures(paths)
         except Exception as exc:                  # noqa: BLE001
@@ -1187,7 +1190,7 @@ class CubeViewerWindow(QMainWindow):
         # the registration lives on the final stage
         siblings = final_siblings(self._path, allow_mixed=True) or {'': self._path}
         green = siblings.get('green') or next(iter(siblings.values()))
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             out = plot_registration_qa(green)
         except Exception as exc:                  # noqa: BLE001
@@ -1213,7 +1216,7 @@ class CubeViewerWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
         from llamas_pyjamas.Utils.register import reset_rough
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
             written = reset_rough(self._path)
         except Exception as exc:                  # noqa: BLE001
