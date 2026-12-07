@@ -1,0 +1,136 @@
+# LLAMAS instrument configuration register  (DRAFT, schema 1, started 2026-12-05)
+#
+# The permanent record of hardware changes that invalidate calibration products, and of
+# which product is valid for which dates. Hand-maintained and kept in git; meant to run for
+# the life of the instrument. Append, never rewrite: a correction is a new entry or a
+# `superseded_by` note, so old reductions stay reproducible.
+#
+# Three sections:
+#   cameras   - the 24 detector slots (channel + bench + side).
+#   events    - dated hardware changes (camera swap, servicing, re-alignment, fibre-map change).
+#   products  - calibration files per kind, each with a validity window and the camera
+#               serials (CAMSN) it was built from. The pipeline picks, for a frame with
+#               DATE-OBS t, the product whose [valid_from, valid_to) contains t, and warns if
+#               the frame's CAMSN headers disagree with that product's serials (an unlogged swap).
+#
+# Dates are UT (YYYY-MM-DD). valid_from inclusive, valid_to exclusive; null = open-ended.
+# Serials are the CAMSN header values; null = slot dead or serial not recorded.
+#
+# Storage tiers for a product entry:
+#   file      - in git under LUT/ (required; what the pipeline uses). Kept small.
+#   archive   - optional large companion on Box: {url, file, bytes, sha256}. Never needed for a
+#               normal reduction; used only by tools that rebuild products (epoch builder,
+#               perfiber arc refinement). Verify sha256 before use.
+#   source    - the raw frames the product was built from, so it can be regenerated even if the
+#               archive copy is lost.
+#
+# Reference arcs (kind reference_arc) are SLIM files (Arc/slimReference.py): per channel the
+# xshift->wavelength map (frozen xshift frame = 4A fibre 150 of the original 2026-07-10
+# reference, kept for every epoch); per camera, in idx_lookup order, per-fibre Legendre xshift
+# coefficients (the epoch arc's REFINED solution), relative throughput, trace y at the centre
+# column, and arc spectra at fibre 150 plus the bootstrap anchor fibres. Refinement on a
+# science night needs that night's (or a neighbouring night's) arc; without one the pipeline
+# falls back to the epoch solution unrefined and flags it (WAVESRC header keyword).
+
+schema_version: 1
+instrument: LLAMAS
+
+cameras:
+  channels: [red, green, blue]
+  benches: [1, 2, 3, 4]
+  sides: [A, B]
+  # slot naming used below: "<channel> <bench><side>", e.g. "blue 4A"
+
+events:
+  - id: 2025-11_blue1A_blue4A_offline
+    date: 2025-11-01              # TODO: exact date (RS: "around November 2025")
+    type: camera_offline
+    summary: Blue 1A and blue 4A damaged by a vacuum leak and switched off.
+    cameras:
+      - slot: blue 1A
+        old_camsn: null           # TODO: serial of the damaged detector (2025 headers)
+        new_camsn: null
+      - slot: blue 4A
+        old_camsn: null
+        new_camsn: null
+    invalidates: []               # products built before this stay valid for older data
+    notes: >
+      LLAMAS_reference_arc.pkl was built from frames taken while both cameras still worked,
+      so its blue 1A/4A spectra are the pre-leak detectors (RS, 2026-12-05).
+
+  - id: 2026-09-23_blue1A_blue4A
+    date: 2026-09-23
+    type: camera_replacement
+    summary: Blue 1A and blue 4A detectors installed (both slots dead Mar-May 2026).
+    cameras:
+      - slot: blue 1A
+        old_camsn: null          # dead in the 2026-03-12, 04-20 and 05-16 headers
+        new_camsn: 20019
+        geometry_vs_reference:   # vs LLAMAS_reference_arc.pkl; from the arc 2d bootstrap
+          dx_px: -33.8           # dispersion offset at the slit centre (oct26 night 1)
+          roll_deg: 0.10         # external note; our anchor ramp +3.0 px along the slit agrees
+          source: arc_bootstrap_test.py 2026-12-05; LLAMAS_4A_blue_note.pdf
+      - slot: blue 4A
+        old_camsn: null
+        new_camsn: 20013
+        geometry_vs_reference:
+          dx_px: +8.1
+          dy_px: +29.6           # external note (trace offset); not yet measured by us
+          roll_deg: 0.53         # rigid roll: trace-slope change = arc-tilt change
+          ramp_px: +17.9         # dispersion-offset ramp along the slit (our measurement)
+          source: arc_bootstrap_test.py 2026-12-05; LLAMAS_4A_blue_note.pdf
+    invalidates: [reference_arc, trace_fingerprints, pixel_flat]
+    notes: >
+      Stable night to night (<0.3 px between oct26 nights). Handled in the meantime by
+      arc_epoch_bootstrap = multi. A post-swap reference arc is still to be built.
+
+products:
+  reference_arc:
+    - id: refarc_2026-07-10
+      file: reference_arcs/refarc_2026-07-10.fits      # slim conversion of the pickle below
+      valid_from: null
+      valid_to: 2026-09-23
+      built: 2026-07-10                       # pickle; slim conversion 2026-12-05
+      status: live                            # round trip: xshift 9e-13 px, wave 8e-11 A
+      archive:
+        url: https://mit-kavli.box.com/s/v4kwlsx02nevnv5nw3p1i58lsxxoowe6
+        file: LLAMAS_reference_arc.pkl
+        bytes: 4800500424
+        sha256: cbb8271137b160a47e2ece6cd1d4820154ec9967182c0283f992ad348dd13a75
+      source: unknown                         # TODO: arc + trace frames it was built from
+      camsn: unknown                          # pre-leak blue 1A/4A detectors (before ~2025-11)
+      notes: >
+        Defines the xshift frame for every later epoch (4A fibre 150 per channel). Its xshift
+        is the raw shiftArcX quadratic (not refined), exact as 3 Legendre terms per fibre.
+    - id: refarc_2026-09-23
+      file: reference_arcs/refarc_2026-09-23.fits
+      valid_from: 2026-09-23
+      valid_to: null
+      built: 2026-12-05
+      status: live                            # not yet tested in a full reduction (reference_arc = auto)
+      frame_from: refarc_2026-07-10            # same xshift frame and wavelength map
+      method: >
+        refarc_2026-07-10 refined by refineArcX2D (epoch_bootstrap multi, 9 anchors) on the
+        night-1 SLOW arc extracted with night-1 twilight traces (reduced_v2); arc spectra
+        and trace y stored from that arc. 24/24 cameras night_arc. Knot step 32 px stores the
+        refined xshift to <= 0.006 px. Blue 1A -33.8 px; blue 4A +8.1 px with a +17.9 px ramp.
+        Built by jobs/tmp/oct26_session/build_slim_refs.py.
+      archive: null                           # TODO: full arc extraction on Box once built
+      source:
+        arc: LLAMAS_2026-09-30_18-17-21.6_CAL24_mef.fits    # SLOW arc, oct26 night 1
+        traces: twilights 22-48-43.8 (blue), 22-53-32.2 (green), 23-02-38.5 (red), night 1
+
+  sky_line_template:
+    - file: sky_line_templates/line_template_green_2026-10.fits
+      channel: green
+      valid_from: null                       # selection today uses TDATE0/TDATE1 in the header
+      valid_to: null
+    - file: sky_line_templates/line_template_red_2026-10.fits
+      channel: red
+      valid_from: null
+      valid_to: null
+
+  trace_fingerprints:
+    - file: trace_fingerprints.json
+      valid_from: null
+      valid_to: null                         # TODO: blue 1A/4A entries predate the swap?

@@ -21,6 +21,7 @@ from llamas_pyjamas.File.llamasRSS import (
     RegistrationMismatchError, RSSStageError, StageHeaderMismatchError,
     check_stage_consistency, exposure_key, final_rss, final_siblings, rss_stage, stage_files,
     wcs_quality, write_rss_manifest)
+from llamas_pyjamas.Flat.fibreFlat import FFVER
 from llamas_pyjamas.Utils.recipes import stamp_recipe
 from llamas_pyjamas.Tests.rss_fixtures import (
     BENCHSIDES, EXP_ID, FIBER_IDS, LONG, N_WAVE, stage_name, write_exposure, write_rss)
@@ -581,9 +582,13 @@ def test_propagation_base_ff_skysub_consolidate_promote(tmp):
         np.testing.assert_allclose(f['ERROR'].data, b['ERROR'].data / 2.0, rtol=1e-6)
         np.testing.assert_array_equal(s['ERROR'].data, f['ERROR'].data)       # copied, not grown
         assert not np.array_equal(s['SKYSUB'].data, f['SKYSUB'].data)         # regenerated
-        for ext in ('COUNTS', 'SKY', 'WAVE', 'FWHM'):
+        for ext in ('COUNTS', 'WAVE', 'FWHM'):
             np.testing.assert_array_equal(f[ext].data, b[ext].data)
             np.testing.assert_array_equal(s[ext].data, f[ext].data)
+        # SKY is divided by the fibre flat like SKYSUB (ec4d8e6, SKYFLAT), then carried
+        np.testing.assert_allclose(f['SKY'].data, b['SKY'].data / 2.0, rtol=1e-6)
+        assert f['SKY'].header['SKYFLAT']
+        np.testing.assert_array_equal(s['SKY'].data, f['SKY'].data)
         np.testing.assert_array_equal(s['FIBERMAP'].data['FIBER_ID'], b['FIBERMAP'].data['FIBER_ID'])
         # mask bits from base survive both stages
         for x in (f, s):
@@ -610,7 +615,7 @@ def test_propagation_base_ff_skysub_consolidate_promote(tmp):
     with pytest.raises(RegistrationMismatchError):
         check_stage_consistency(sky)
     sens = os.path.join(tmp, 'sens.fits')
-    _sensfunc({'fibrflat': True, 'rssstage': 'ff_skysub', 'ffver': 2}).save(sens)
+    _sensfunc({'fibrflat': True, 'rssstage': 'ff_skysub', 'ffver': FFVER}).save(sens)
     os.remove(corr)
     results, n_problem = promote_directory(tmp, sensfunc_path=sens, apply_extinction=False)
     assert n_problem == 0, results
@@ -821,7 +826,7 @@ def test_cosmic_ray_gap_survives_every_stage_without_spreading(tmp):
     corr = _corrections(os.path.join(tmp, 'corr.fits'), benchsides=('1A', '1B'))
     ff = apply_fibre_flat_to_rss(base, corr, stage_name(tmp, 'green', 'ff'))
     sky = subtract_sky_rss(ff, config=SkySubtractConfig(method='scaled', qa_plots=False))
-    flux_calibrate_file(sky, _sensfunc({'fibrflat': True, 'rssstage': 'ff_skysub', 'ffver': 2}),
+    flux_calibrate_file(sky, _sensfunc({'fibrflat': True, 'rssstage': 'ff_skysub', 'ffver': FFVER}),
                         apply_extinction=False)
     expect = np.zeros((len(FIBER_IDS), N_WAVE), bool)
     expect[gap] = True

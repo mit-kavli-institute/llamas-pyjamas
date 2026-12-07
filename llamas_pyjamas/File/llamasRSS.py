@@ -257,7 +257,7 @@ _STAGE_RANK = {s: i for i, s in enumerate(RSS_STAGES)}
 STAGE_HEADER_ALLOWLIST = frozenset({
     'FIBRFLAT', 'FFLATFIL', 'FFMETHD', 'RSSSTAGE', 'HISTORY', 'COMMENT', '',
     'SIMPLE', 'BITPIX', 'NAXIS', 'NAXIS1', 'NAXIS2', 'EXTEND', 'PCOUNT', 'GCOUNT',
-    'CHECKSUM', 'DATASUM', 'FFNSKIP', 'FFVER',
+    'CHECKSUM', 'DATASUM', 'FFNSKIP', 'FFVER', 'FFWSHAPE',
 } | {f'FFS{q}{b}{s}' for q in 'BANT' for b in '1234' for s in 'AB'})  # fibre-flat sky check
 #: Keys that record a change to the DATA (pedestal, heliocentric WAVE scaling, line refinement).
 #: A difference here cannot be repaired by copying header cards: the stages hold different data.

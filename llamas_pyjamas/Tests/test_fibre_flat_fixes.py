@@ -15,7 +15,7 @@ from astropy.io import fits
 
 from llamas_pyjamas.File.llamasRSS import RSSStageError
 from llamas_pyjamas.Extract.extractLlamas import ExtractLlamas
-from llamas_pyjamas.Flat.fibreFlat import (apply_fibre_flat_to_rss, assess_fibre_flat,
+from llamas_pyjamas.Flat.fibreFlat import (FFVER, apply_fibre_flat_to_rss, assess_fibre_flat,
                                            compute_fibre_flat_twilight, load_twilights,
                                            reduce_twilights, _load_smooth_models,
                                            _narrow_cards, _twilight_dip_cards)
@@ -163,7 +163,7 @@ def test_flat_divides_out_the_throughput_once(tmp_path):
                                   str(tmp_path / 'x_RSS_green_FF.fits'))
     with fits.open(out) as h:
         flat = h['SKYSUB'].data
-        assert h[0].header['FFVER'] == 2
+        assert h[0].header['FFVER'] == FFVER
         assert h[0].header['FFSA1A'] < 0.5            # flat sky after the flat
         assert h[0].header['FFST1A'] < 2.0            # RSS throughput alone: close
         assert h[0].header['FFSB1A'] > 8.0            # raw: the full throughput spread
@@ -359,7 +359,7 @@ def test_stale_products_are_listed_and_current_ones_pass(tmp_path):
         cols = [c for c in h['FIBERMAP'].columns if c.name != 'THRUPUT']
         h['FIBERMAP'] = fits.BinTableHDU.from_columns(cols, name='FIBERMAP')
         h.writeto(old_base, overwrite=True)
-    write_rss(stage_name(str(ext), 'green', 'ff'), stage='ff', header={'FFVER': 2})
+    write_rss(stage_name(str(ext), 'green', 'ff'), stage='ff', header={'FFVER': FFVER})
     old_ff = write_rss(stage_name(str(ext), 'blue', 'ff'), stage='ff')   # no FFVER
 
     stale = dict(stale_products(str(ext), str(flat)))

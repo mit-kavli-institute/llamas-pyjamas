@@ -30,6 +30,10 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
+
+from llamas_pyjamas.Utils.qtCursors import avoid_broken_cursors
+
+avoid_broken_cursors()
 from matplotlib.figure import Figure
 from matplotlib.widgets import SpanSelector
 from PyQt6.QtWidgets import (

@@ -30,10 +30,14 @@ Tutorial videos for how to reduce your data can be found here:
 
 **https://mit-kavli.box.com/s/75ffu9mx6d03wnf791hop71y6tl9g0bf**
 
-## Version 1.0.1 release
-The current release is **v1.0.1** (November 2026), an update to the version 1.0 release of August 2026. It improves flat fielding, extraction and cosmic-ray handling, and adds several new features.
+## Version 1.1.0 release
+The current release is **v1.1.0** (December 2026). It improves sky subtraction, mainly through a better fibre flat, and fixes several calibration problems:
 
-To get the full benefit, particularly from the improved fibre flat, we recommend re-running your reductions with v1.0.1. **Please use the new mastercalib traces to do so:** **https://mit-kavli.box.com/s/bl4hlknci5rvhfbiyzqmsidowwwfsoqf**
+- **Fibre flat colour from the twilight (FFVER 3).** Each fibre's colour response now comes from the same-night twilight instead of the lamp flat. On the October 2026 data this matched the night sky 2-4 times better and roughly halved the sky residual in the worst cameras. Cameras or fibres the twilight cannot measure keep the lamp shape. To keep the previous behaviour, set `fibre_flat_shape = lamp`.
+- **Cut-short darks are left out.** A dark whose shutter closed early (more than 2% under the requested time) is no longer combined into the master dark; the pipeline warns and names the file.
+- **Separate trace frames.** `red_trace_file`, `green_trace_file` and `blue_trace_file` let you trace a channel from a different frame than its flat, e.g. the night's twilight when the lamp flat saturates. The fibres move by 0.2-1 px between nights, so trace each night from its own frames.
+- **Replaced blue cameras.** The arc bootstrap follows the slightly rotated blue 4A camera installed in September 2026, and small reference arcs for 2026-07-10 and 2026-09-23 ship with the pipeline.
+- **macOS.** The GUIs no longer crash on macOS 26 with Qt 6.11.
 
 To update an existing installation:
 
@@ -41,6 +45,19 @@ To update an existing installation:
 git checkout main
 git pull
 ```
+
+<details>
+  <summary>Notes for v1.0.x users</summary>
+
+  - Re-reduce with `clobber = true` (or a new output folder) to get the new fibre flat. Products from the two versions are never mixed.
+  - Rebuild your sensitivity functions from standards reduced with v1.1.0, as the fibre flat changes the flux scale slightly.
+</details>
+
+<details>
+  <summary>Version 1.0.1 (November 2026)</summary>
+
+  v1.0.1 improved flat fielding, extraction and cosmic-ray handling, and added several new features. **Use the new mastercalib traces:** **https://mit-kavli.box.com/s/bl4hlknci5rvhfbiyzqmsidowwwfsoqf**
+</details>
 
 <details>
   <summary>Notes for v1.0.0 users</summary>

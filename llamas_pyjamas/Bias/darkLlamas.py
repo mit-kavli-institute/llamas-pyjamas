@@ -9,6 +9,8 @@ extension that bias-first subtracts. Bias-first then removes
 ``scale x master dark`` from each science, flux-standard and sky frame with the
 same read mode and a requested exposure within a tolerance (10% by default), where
 ``scale`` is the ratio of ``DEXPTIME``, the total dark accumulation time.
+A dark whose shutter closed early (``SEXPTIME`` more than 2% under ``REXPTIME``) is
+left out of the master darks, with a warning.
 
 Because the dark frames carry the bias, building the master dark against the
 exact bias array bias-first subtracts means a matched dark (scale ~1) also
@@ -56,6 +58,7 @@ DEFAULT_TOLERANCE = 0.10  # dark REXPTIME within this fraction of the frame's
 DEFAULT_MIN_EXPTIME_FRAC = 0.8  # else a dark at least this fraction as long, scaled
 SCALE_WARN = 0.05         # |scale - 1| above this: check the exposure (aborted?)
 SPREAD_WARN = 5.0         # DN; dark frames whose levels differ by more than this disagree
+CUT_SHORT_FRAC = 0.02     # a dark whose shutter time is this much under its request was cut short
 MIN_DARKS = 3
 PAIR_SIGMA = 5.0
 SINGLE_FILTER = 5
@@ -92,6 +95,21 @@ def requested_exptime(header):
 def dark_time(header):
     """DEXPTIME, the total dark accumulation time, or None."""
     return _positive(header, 'DEXPTIME')
+
+
+def cut_short(header):
+    """``(requested, actual)`` seconds if the exposure stopped early, else None.
+
+    Darks are grouped by REXPTIME, so an aborted dark (may26: 2200 s requested, shutter
+    closed at 1321 s) would otherwise join the full-length darks of that request: the
+    group's median DEXPTIME then mis-scales every matched frame, and the pairwise
+    combination keeps the short frame wherever the two disagree. Needs both REXPTIME
+    and SEXPTIME (the measured shutter time); older data without SEXPTIME passes.
+    """
+    requested, actual = _positive(header, 'REXPTIME'), _positive(header, 'SEXPTIME')
+    if requested is None or actual is None:
+        return None
+    return (requested, actual) if actual < (1.0 - CUT_SHORT_FRAC) * requested else None
 
 
 def is_placeholder(hdu):
@@ -169,6 +187,11 @@ def check_dark_files(files):
         if requested_exptime(hdr) is None:
             errors.append(f"dark file has no exposure time (REXPTIME): "
                           f"{os.path.basename(path)}")
+        short = cut_short(hdr)
+        if short:
+            warnings.append(f"dark file was cut short ({short[1]:g} s of the {short[0]:g} s "
+                            f"requested) and is left out of the master darks: "
+                            f"{os.path.basename(path)}")
     return errors, warnings
 
 
@@ -178,11 +201,14 @@ def group_darks(files):
 
 
 def group_darks_from_headers(items):
-    """``group_darks`` from ``(path, primary header)`` pairs already read (header: any mapping)."""
+    """``group_darks`` from ``(path, primary header)`` pairs already read (header: any mapping).
+
+    Cut-short darks (:func:`cut_short`) are left out; :func:`check_dark_files` warns of them.
+    """
     groups = {}
     for path, hdr in sorted(items, key=lambda item: item[0]):
         texp = requested_exptime(hdr)
-        if texp is None:
+        if texp is None or cut_short(hdr):
             continue
         key = (read_mode(hdr), round(texp, 3))
         group = groups.setdefault(key, DarkGroup(mode=key[0], rexptime=key[1]))

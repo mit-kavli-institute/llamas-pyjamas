@@ -99,8 +99,8 @@ def _load(extraction_input):
     """Accept a pickle path or an already-loaded extraction dict."""
     if isinstance(extraction_input, dict):
         return extraction_input, '<in-memory>'
-    from llamas_pyjamas.Extract.extractLlamas import ExtractLlamas
-    return ExtractLlamas.loadExtraction(extraction_input), extraction_input
+    from llamas_pyjamas.Arc.slimReference import load_arc
+    return load_arc(extraction_input), extraction_input   # pickle or slim FITS
 
 
 def _rms(values):

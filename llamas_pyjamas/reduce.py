@@ -84,7 +84,7 @@ from llamas_pyjamas.Sky.skyLlamas import skyModel_1d
 from llamas_pyjamas.Utils.recipes import (EXTRACT_METHODS, check_recipe, copy_extraction_method,
                                           normalise_method, read_recipe_sidecar, recipe_problem,
                                           run_extraction_method, sidecar_path)
-from llamas_pyjamas.Flat.fibreFlat import (FFVER,
+from llamas_pyjamas.Flat.fibreFlat import (FFVER, FFVER_CHANGES, FIBRE_FLAT_SHAPES,
                                            compute_fibre_flat_lamp_only,
                                            compute_fibre_flat_twilight,
                                            reduce_twilights, load_twilights,
@@ -122,6 +122,7 @@ def get_input_files_from_config(config, file_keys=None):
       if file_keys is None:
           file_keys = ['science_files', 'slow_bias_file', 'fast_bias_file',
                        'red_flat_file', 'green_flat_file', 'blue_flat_file',
+                       'red_trace_file', 'green_trace_file', 'blue_trace_file',
                        'twilight_flat', 'red_twilight_flat',
                        'green_twilight_flat', 'blue_twilight_flat']
 
@@ -227,6 +228,7 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     # 4. File path existence checks
     # ------------------------------------------------------------------
     file_keys = ['science_files', 'red_flat_file', 'green_flat_file', 'blue_flat_file',
+                 'red_trace_file', 'green_trace_file', 'blue_trace_file',
                  'twilight_flat', 'red_twilight_flat', 'green_twilight_flat',
                  'blue_twilight_flat', 'dark_files']
     if config.get('generate_new_wavelength_soln') is True:
@@ -292,12 +294,17 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     # 5. LUT reference arc check
     # ------------------------------------------------------------------
     if not config.get('generate_new_wavelength_soln'):
-        ref_arc = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
-        if not os.path.isfile(ref_arc):
+        try:
+            ref_arc, _ = resolve_reference_arc(config)
+        except Exception as exc:
+            errors.append(f"Reference arc: {exc}")
+            ref_arc = None
+        if ref_arc and not os.path.isfile(ref_arc):
             errors.append(
                 f"Reference arc not found: '{ref_arc}'. "
                 f"Set 'generate_new_wavelength_soln = true' and provide 'arc_file' to generate one, "
-                f"or place the reference arc pickle at the expected location."
+                f"or place the reference arc at the expected location "
+                f"(reference_arc = legacy | auto | <path>)."
             )
 
     # ------------------------------------------------------------------
@@ -328,16 +335,38 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
 FLAT_KEYS = ('red_flat_file', 'green_flat_file', 'blue_flat_file')
 
 
+TRACE_KEYS = ('red_trace_file', 'green_trace_file', 'blue_trace_file')
+
+
+def trace_flat(config, channel):
+    """The frame a channel is traced from: ``{channel}_trace_file`` if set, else its flat.
+
+    A separate trace frame (e.g. a twilight) is used only for tracing; the pixel and fibre
+    flats still come from ``{channel}_flat_file``.
+    """
+    return config.get(f'{channel}_trace_file') or config.get(f'{channel}_flat_file')
+
+
 def missing_flat_files(config) -> list:
-    """The flat config keys that are unset or point at no file."""
-    return [key for key in FLAT_KEYS
-            if not config.get(key) or not os.path.exists(config.get(key))]
+    """The channels' trace-source keys (trace file, else flat) that are unset or missing."""
+    missing = []
+    for key in FLAT_KEYS:
+        channel = key.split('_')[0]
+        path = trace_flat(config, channel)
+        if not path or not os.path.exists(path):
+            missing.append(f'{channel}_trace_file' if config.get(f'{channel}_trace_file') else key)
+    return missing
 
 
 def night_flats(config) -> dict:
-    """``{channel: path}`` of the configured flats that exist, for shifted masters."""
-    return {key.split('_')[0]: config[key] for key in FLAT_KEYS
-            if config.get(key) and os.path.exists(config[key])}
+    """``{channel: path}`` of the frames each channel is traced from, for shifted masters."""
+    out = {}
+    for key in FLAT_KEYS:
+        channel = key.split('_')[0]
+        path = trace_flat(config, channel)
+        if path and os.path.exists(path):
+            out[channel] = path
+    return out
 
 
 def require_fingerprint(config) -> bool:
@@ -669,6 +698,10 @@ def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
         print(f"Using twilight flat(s): {summary}")
         logger.info(f"Twilight flats (per colour): {summary}")
         twi_extractions = None
+        # Checked before the try: a typo must stop the run, not fall back to the lamp flat.
+        ff_shape = str(config.get('fibre_flat_shape', 'twilight')).strip().lower()
+        if ff_shape not in FIBRE_FLAT_SHAPES:
+            raise ValueError(f"fibre_flat_shape = {ff_shape!r}: use one of {FIBRE_FLAT_SHAPES}")
         try:
             # The twilights reduced after the flat stage, each camera from its colour's
             # file (the same reduction the RSS throughput used).
@@ -687,10 +720,12 @@ def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
                 twi_extractions, smooth_models_file, flat_field_dir,
                 integration_range=config.get('fibre_flat_integration_range'),
                 poly_order=config.get('fibre_flat_poly_order', None),
+                shape=ff_shape,
                 header_extra={f'TWIFIL{c[0].upper()}': (os.path.basename(f), f'{c} twilight flat')
                               for f, cs in files_to_colors.items() for c in cs},
             )
-            print(f"Fibre flat computed (twilight + lamp method; colours: {sorted(used_colors)})")
+            print(f"Fibre flat computed (twilight T_i, {ff_shape} colour shape; "
+                  f"colours: {sorted(used_colors)})")
         except Exception as e:
             if is_disk_full(e):
                 raise
@@ -839,6 +874,59 @@ def relative_throughput(shift_picklename, flat_picklename):
     return
 
 
+LEGACY_REFERENCE_ARC = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
+
+
+def _frame_date(path):
+    """UT date (YYYY-MM-DD) of a raw frame: DATE-OBS, else the LLAMAS_YYYY-MM-DD_ filename."""
+    try:
+        d = str(fits.getheader(path).get('DATE-OBS', '') or '').strip()
+        if len(d) >= 10:
+            return d[:10]
+    except Exception:
+        pass
+    m = re.search(r'LLAMAS_(\d{4}-\d{2}-\d{2})_', os.path.basename(str(path)))
+    return m.group(1) if m else None
+
+
+def resolve_reference_arc(config):
+    """Which reference arc this run starts from (config key ``reference_arc``).
+
+    - ``legacy`` (default): the packaged pickle LUT/LLAMAS_reference_arc.pkl.
+    - ``auto``: the slim reference the instrument register (LUT/instrument_register.yaml)
+      lists as valid on the science frames' date. All science frames must select the
+      same entry.
+    - a path: that file (slim FITS or extraction pickle).
+
+    Returns (path, label) where label is the register id or a short description.
+    """
+    choice = str(config.get('reference_arc', 'legacy') or 'legacy').strip()
+    if choice.lower() == 'legacy':
+        return LEGACY_REFERENCE_ARC, 'legacy pickle'
+    if choice.lower() != 'auto':
+        if not os.path.exists(choice):
+            raise FileNotFoundError(f"reference_arc = {choice}: file not found")
+        return choice, os.path.basename(choice)
+
+    from llamas_pyjamas.Utils.instrumentRegister import select_product, product_path
+    dates = sorted({d for d in (_frame_date(f) for f in _as_list(config.get('science_files')))
+                    if d})
+    if not dates:
+        raise ValueError("reference_arc = auto: no DATE-OBS (or dated filename) on the science frames")
+    picks = {}
+    for d in dates:
+        e = select_product('reference_arc', d)
+        if e is None:
+            raise ValueError(f"reference_arc = auto: the instrument register has no built "
+                             f"reference arc valid on {d}")
+        picks[e.get('id', e['file'])] = e
+    if len(picks) > 1:
+        raise ValueError(f"reference_arc = auto: science frames ({dates[0]} .. {dates[-1]}) span "
+                         f"several reference-arc epochs {sorted(picks)}; reduce them separately")
+    (rid, entry), = picks.items()
+    return product_path(entry), rid
+
+
 def correct_wavelengths(science_extraction_file, soln=None):
     """Transfer the wavelength solution onto a science extraction.
 
@@ -871,7 +959,8 @@ def correct_wavelengths(science_extraction_file, soln=None):
             print(f"correct_wavelengths: loading arc solution {arc_path}")
             logger.info(f"Loading arc solution {os.path.basename(arc_path)} "
                         f"(cached for subsequent calls)")
-            _cached_reference_arc = ExtractLlamas.loadExtraction(arc_path)
+            from llamas_pyjamas.Arc.slimReference import load_arc
+            _cached_reference_arc = load_arc(arc_path)   # pickle or slim FITS
             _cached_reference_arc_path = arc_path
         else:
             print(f"correct_wavelengths: using cached arc solution "
@@ -2090,6 +2179,10 @@ def stale_products(extraction_path, flat_field_dir, arc_dir=None):
         header = fits.getheader(corr, 0)
         why = recipe_problem(header, 'lamp_flat' if header.get('METHOD') == 'lamp_only'
                              else 'twilight')
+        corr_ffver = int(header.get('FFVER', 2))
+        if not why and corr_ffver < FFVER:
+            why = (f"fibre flat FFVER {corr_ffver}, now {FFVER}: "
+                   f"{FFVER_CHANGES.get(corr_ffver + 1, 'older fibre flat')}")
         if why:
             stale.append((corr, why))
     for path in sorted(glob.glob(os.path.join(extraction_path, '*_RSS_*.fits'))):
@@ -2103,8 +2196,8 @@ def stale_products(extraction_path, flat_field_dir, arc_dir=None):
         if stage == 'base' and not has_tp:
             stale.append((path, "no FIBERMAP THRUPUT (the throughput its rows were divided by)"))
         elif stage != 'base' and ffver < FFVER:
-            stale.append((path, f"fibre flat FFVER {ffver}, now {FFVER}: the fibre throughput "
-                                f"was divided out twice"))
+            stale.append((path, f"fibre flat FFVER {ffver}, now {FFVER}: "
+                                f"{FFVER_CHANGES.get(ffver + 1, 'older fibre flat')}"))
     return stale
 
 
@@ -2294,6 +2387,7 @@ def trace_report_row(trace_source, validation_results=None):
 BIAS_FIRST_CALIBRATIONS = {
     'red_flat_file': 'flat', 'green_flat_file': 'flat', 'blue_flat_file': 'flat',
     'red_arc_file': 'arc', 'green_arc_file': 'arc', 'blue_arc_file': 'arc',
+    'red_trace_file': 'twilight', 'green_trace_file': 'twilight', 'blue_trace_file': 'twilight',
     'twilight_flat': 'twilight', 'red_twilight_flat': 'twilight',
     'green_twilight_flat': 'twilight', 'blue_twilight_flat': 'twilight',
 }
@@ -2966,10 +3060,18 @@ def main(config_path):
         config['arcdict'] = arcdict
 
     else:
-        arcdict = os.path.join(LUT_DIR, 'LLAMAS_reference_arc.pkl')
+        arcdict, _ref_label = resolve_reference_arc(config)
         if not os.path.exists(arcdict):
             raise FileNotFoundError(f"Reference arc file not found at {arcdict}")
+        print(f"Reference arc: {_ref_label} ({arcdict})")
+        logger.info(f"Reference arc: {_ref_label} ({arcdict})")
+        reporter.report('Reference arc', _ref_label)
         config['arcdict'] = arcdict
+        config['reference_arc_path'] = arcdict
+        # The pixel flat transfers the (unrefined) reference onto the flat; with a
+        # slim reference, give it the same file unless the user named one.
+        if not config.get('arc_calib_file') and arcdict != LEGACY_REFERENCE_ARC:
+            config['arc_calib_file'] = arcdict
         # NOTE: refine_arc dispatch happens AFTER trace selection (below),
         # because the 2d method can extract the night's own arc exposures
         # ({red,green,blue}_arc_file) as its line source, which needs traces.
@@ -3213,19 +3315,23 @@ def main(config_path):
             print("Generating new traces...")
             logger.info("Stage: Generating new traces")
 
-            print("Validating flat field files...")
+            print("Validating trace frames...")
+            for _ch in ('red', 'green', 'blue'):
+                if config.get(f'{_ch}_trace_file'):
+                    print(f"  {_ch}: tracing from {os.path.basename(trace_flat(config, _ch))} "
+                          f"({_ch}_trace_file); flats still from {_ch}_flat_file")
             red_flat_validated = validate_and_fix_extensions(
-                config.get('red_flat_file'),
+                trace_flat(config, 'red'),
                 output_file=None,  # Fix in-place
                 backup=True
             )
             green_flat_validated = validate_and_fix_extensions(
-                config.get('green_flat_file'),
+                trace_flat(config, 'green'),
                 output_file=None,
                 backup=True
             )
             blue_flat_validated = validate_and_fix_extensions(
-                config.get('blue_flat_file'),
+                trace_flat(config, 'blue'),
                 output_file=None,
                 backup=True
             )
@@ -3358,6 +3464,23 @@ def main(config_path):
                         _f = config.get(f'{_ch}_arc_file')
                         if _f and os.path.exists(_f):
                             night_arcs[_ch] = _f
+                    # Fallback ladder, rung 1: an arc from another night works (the
+                    # refinement only needs the detector state to be close), but say so.
+                    _sci_dates = sorted({d for d in (_frame_date(f) for f in
+                                                     _as_list(config.get('science_files'))) if d})
+                    for _ch, _f in night_arcs.items():
+                        _ad = _frame_date(_f)
+                        if _ad and _sci_dates:
+                            from datetime import date as _date
+                            _gap = min(abs((_date.fromisoformat(_ad) - _date.fromisoformat(s)).days)
+                                       for s in _sci_dates)
+                            if _gap > 1:
+                                _msg = (f"{_ch} arc {os.path.basename(_f)} is from {_ad}, "
+                                        f"{_gap} days from the science frames "
+                                        f"({_sci_dates[0]}..{_sci_dates[-1]}): not same-night")
+                                print(f"WARNING: {_msg}")
+                                logger.warning(_msg)
+                                reporter.note(f"⚠️  {_msg}")
                     if night_arcs:
                         arc_extract_dir = os.path.join(output_dir, 'arcs')
                         os.makedirs(arc_extract_dir, exist_ok=True)
@@ -3412,12 +3535,25 @@ def main(config_path):
                     use_unidentified_peaks=bool(config.get('arc_use_unidentified_peaks', True)),
                     blend_min_sep=float(config.get('arc_catalog_min_sep', 8)),
                     line_source=line_source,
+                    # 'multi': pass-1 epoch offset measured at several fibres and fit
+                    # linear along the slit (rotated detectors, e.g. blue 4A).
+                    epoch_bootstrap=str(config.get('arc_epoch_bootstrap', 'multi')),
+                    bootstrap_anchors=int(config.get('arc_bootstrap_anchors', 9)),
                     # A camera whose night-arc fit is worse than this (px) falls back
                     # to the reference arc solution when that fits the night arc better.
                     camera_max_rms=(None if str(config.get('arc_2d_max_rms', 1.0)).lower()
                                     in ('none', 'off', '0') else
-                                    float(config.get('arc_2d_max_rms', 1.0))))
+                                    float(config.get('arc_2d_max_rms', 1.0))),
+                    # Slim reference: write this run's refined solution into the run's
+                    # own arcs/ folder (slim FITS), never into LUT/.
+                    save_path=(os.path.join(output_dir, 'arcs', 'refined_arc_2d.fits')
+                               if isinstance(arcdict, str) and arcdict.lower().endswith('.fits')
+                               else None))
             else:
+                if isinstance(arcdict, str) and arcdict.lower().endswith('.fits'):
+                    raise ValueError("refine_arc_method = perfiber needs every fibre's arc "
+                                     "spectrum, which a slim reference does not carry; use "
+                                     "refine_arc_method = 2d or reference_arc = legacy")
                 from llamas_pyjamas.Arc.arcLlamas import refineArcX
                 print(f"Refining arc xshift with sub-pixel centroiding (channels: {ch_label})...")
                 arcdict = refineArcX(arcdict, channels=refine_channels,

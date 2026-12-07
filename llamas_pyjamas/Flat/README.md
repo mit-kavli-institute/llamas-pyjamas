@@ -77,8 +77,30 @@ same throughput.
 divides by `C_i / THRUPUT`. Before 2026-11-14 it divided by `C_i`, which applied the throughput
 twice: the sky scatter within each benchside went from about 2% to 9–19%.
 
-The `_FF` products record this as `FFVER = 2`. An RSS without `THRUPUT` is refused. A sensfunc
-must come from a standard at the same `FFVER` as the science (`Flux/fluxCalibrate.py`).
+This change is `FFVER = 2`. An RSS without `THRUPUT` is refused. A sensfunc must come from a
+standard at the same `FFVER` as the science (`Flux/fluxCalibrate.py`).
+
+### Colour shape from the twilight (FFVER 3)
+
+**`W_i` comes from the same-night twilight by default** (`fibre_flat_shape = twilight`;
+`_twilight_shapes`):
+1. each twilight fibre is divided by the benchside median twilight, which removes the solar
+   and telluric spectrum;
+2. pixels are dropped where that reference is below 5% of its peak, and inside the deep
+   telluric/solar bands of `TWILIGHT_SHAPE_MASK` (O2 A and B, H2O, Ca II H&K);
+3. a 51-pixel running median is taken;
+4. across the dropped bands and past the measured range, the twilight's ratio to the lamp shape
+   is carried over, so the lamp supplies only the structure there, joined continuously;
+5. the shape is normalised to mean 1.
+
+A fibre with under half its pixels measured keeps the lamp `W_i`, as does a camera without a
+twilight (`WSHAPE`, `NWLAMP`). `fibre_flat_shape = lamp` restores the lamp shape.
+
+Why: on oct26 night 1 the green LDLS flat (0.5 s, taken in the red-lamp sequence) gave every
+green camera a wrong colour per fibre, with a tilt of ±8–14% along the slit. The test was each
+fibre's moonlit-sky colour before the flat. Against it the twilight matched to 0.7–2.6% and the
+lamp to 1.9–5.2% (blue, green and red, both nights where the sky was bright enough). Per-fibre
+throughput and twilight colour agree night to night to about 1%; the lamp colour moved 3–8.5%.
 
 ### Provenance of the flat products
 
@@ -161,6 +183,9 @@ The checks, from categorical to per-fibre:
 | primary header of each `_FF` RSS | `FFSB<bs>`, `FFST<bs>`, `FFSA<bs>` | sky scatter within benchside `<bs>`: raw, with the RSS throughput only, and after the flat, % |
 | | `FFSN<bs>` | noise on one fibre's sky level, % |
 | | `FFNSKIP` | fibres without a correction |
-| | `FFVER` | fibre-flat version; 2 = divides by `C_i / THRUPUT` |
+| | `FFVER` | fibre-flat version; 2 = divides by `C_i / THRUPUT`; 3 = twilight colour shape |
+| | `FFWSHAPE` | colour shape the flat used: `twilight`, `lamp` or `mixed` |
+| primary header of `fibre_flat_corrections.fits` | `FFSHAPE`, `WSHAPE`, `NWLAMP`, `FFVER` | requested and used colour-shape source; fibres on the lamp shape; version |
+| each benchside extension of `fibre_flat_corrections.fits` | `WSHAPE`, `NWLAMP` | the same, per camera |
 | FIBERMAP of each RSS | `THRUPUT` | the throughput the row was divided by when the RSS was written |
 | primary header of each RSS | `TPSRC` | where `THRUPUT` came from: a twilight extraction, or `arc` |

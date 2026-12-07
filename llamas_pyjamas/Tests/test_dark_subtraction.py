@@ -210,6 +210,25 @@ def test_check_dark_files_refuses_non_darks(night):
     assert dl.check_dark_files(night.darks) == ([], [])
 
 
+def test_cut_short_dark_is_left_out_with_a_warning(night):
+    # may26: a 2200 s dark stopped at 1321 s joined the full one by REXPTIME, so the master's
+    # median DEXPTIME was 1761 s and every matched science frame got scale 1.25
+    with fits.open(night.darks[2], mode='update') as h:
+        h[0].header['SEXPTIME'], h[0].header['DEXPTIME'] = 622.0, 622.1
+    for k in (0, 1):
+        with fits.open(night.darks[k], mode='update') as h:
+            h[0].header['SEXPTIME'] = 1350.01                  # full length, within 2%
+    groups = dl.group_darks(night.darks)
+    assert len(groups) == 1 and groups[0].files == sorted(night.darks[:2])
+    assert groups[0].dexptime == pytest.approx(1351.0)
+    errors, warnings = dl.check_dark_files(night.darks)
+    assert errors == [] and len(warnings) == 1
+    assert 'cut short' in warnings[0] and os.path.basename(night.darks[2]) in warnings[0]
+    # a dark without SEXPTIME (older data) is kept
+    assert dl.cut_short({'REXPTIME': 1350.0}) is None
+    assert dl.cut_short({'REXPTIME': 2200.0, 'SEXPTIME': 1321.2}) == (2200.0, 1321.2)
+
+
 # ---------------------------------------------------------------------------
 # Master dark
 # ---------------------------------------------------------------------------
