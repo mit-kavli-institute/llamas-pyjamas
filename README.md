@@ -30,8 +30,16 @@ Tutorial videos for how to reduce your data can be found here:
 
 **https://mit-kavli.box.com/s/75ffu9mx6d03wnf791hop71y6tl9g0bf**
 
+## Version 1.0.2 release
+The current release is **v1.0.2** (December 2026).
+
+- **macOS fix:** on macOS 26.7 (Tahoe), CubeViewer and the reduction setup GUI crashed with a segmentation fault when opening a file, building a sensitivity function, or panning a plot. Qt 6.11 crashes when it draws two of its cursor shapes (the "wait" and "move" cursors) on this macOS version; the GUIs no longer use them. If you use CubeViewer on a Mac, please update.
+- It also includes the sky-subtraction systematics improvements, including dark and bias handling (PR #86).
+
+To update, run `git checkout main` and `git pull`, as below.
+
 ## Version 1.0.1 release
-The current release is **v1.0.1** (November 2026), an update to the version 1.0 release of August 2026. It improves flat fielding, extraction and cosmic-ray handling, and adds several new features.
+**v1.0.1** (November 2026) is an update to the version 1.0 release of August 2026. It improves flat fielding, extraction and cosmic-ray handling, and adds several new features.
 
 To get the full benefit, particularly from the improved fibre flat, we recommend re-running your reductions with v1.0.1. **Please use the new mastercalib traces to do so:** **https://mit-kavli.box.com/s/bl4hlknci5rvhfbiyzqmsidowwwfsoqf**
 
