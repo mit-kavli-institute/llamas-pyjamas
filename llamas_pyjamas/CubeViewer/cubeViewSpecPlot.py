@@ -30,6 +30,10 @@ matplotlib.rcParams['text.usetex'] = False   # CubeViewer runs with mathtext onl
 #                                              this even if a library (e.g. gaiaxpy) flips usetex on.
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
 from matplotlib.backends.backend_qtagg import NavigationToolbar2QT as NavigationToolbar
+
+from llamas_pyjamas.Utils.qtCursors import avoid_broken_cursors
+
+avoid_broken_cursors()
 from matplotlib.figure import Figure
 from PyQt6.QtCore import Qt, pyqtSlot
 from PyQt6.QtWidgets import (
