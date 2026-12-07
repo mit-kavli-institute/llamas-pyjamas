@@ -123,6 +123,14 @@ red_flat_file = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/t
 green_flat_file = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/trace_flats/LLAMAS_2025-05-23T12_27_47.585_mef.fits
 blue_flat_file = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/trace_flats/LLAMAS_2025-05-23T12_27_47.585_mef.fits
 
+# Optional: trace a channel from a different frame than its flat, e.g. that night's twilight
+# when the lamp flat saturates. The fibres move 0.2-1 px between nights, so trace each night
+# from its own frames. The pixel and fibre flats still come from {channel}_flat_file.
+# Unset, each channel is traced from its flat.
+#red_trace_file = /path/to/red_twilight_mef.fits
+#green_trace_file = /path/to/green_twilight_mef.fits
+#blue_trace_file = /path/to/blue_twilight_mef.fits
+
 # A camera that fails to trace gets its master trace shifted onto these flats.
 # false: accept the shift when the fibre fingerprint is inconclusive (see Trace/README.md).
 shifted_master_require_fingerprint = true
