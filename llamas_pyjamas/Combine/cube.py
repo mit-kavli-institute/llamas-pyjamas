@@ -313,7 +313,7 @@ def narrowband_image(cube, line_wave, *, half_width=5.0, cont_half_width=None, c
                 LINEWAVE=float(line_wave), LINEHW=float(hw), CONTGAP=float(gap),
                 PIXSCALE=cube.meta.get('PIXSCALE', 0.5), NARROWBD=True)
     meta.update({k: v for k, v in cube.meta.items()
-                 if k in ('PLANE', 'RSSSTAGE') or str(k).startswith('OVR_')})
+                 if k in ('PLANE', 'RSSSTAGE', 'EXCLCAM') or str(k).startswith('OVR_')})
     return CoaddImage(data=data, var=var, coverage=cube.coverage, nexp=cube.nexp,
                       wcs=cube.wcs.celestial, bunit=bunit, meta=meta)
 

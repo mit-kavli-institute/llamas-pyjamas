@@ -107,6 +107,8 @@ class ChannelStack:
     #: (N, nw) bool, True = a gap a resampler must never interpolate across (cosmic-ray
     #: samples, MASK_NO_BRIDGE_BITS); None = no such gaps recorded.
     nobridge: Optional[np.ndarray] = None
+    #: (N,) str, the fibre's FIBERMAP BENCHSIDE (e.g. '2B'); None = not recorded.
+    benchside: Optional[np.ndarray] = None
 
     @property
     def n_fibres(self) -> int:
@@ -147,6 +149,7 @@ class SuperRSS:
     stage: str = ''                                #: common RSS stage, or 'mixed'
     overrides: Dict[str, bool] = field(default_factory=dict)  #: safety checks overridden
     sky_penalty: float = 0.0                       #: SKYRESID variance penalty applied
+    excluded_cameras: List[str] = field(default_factory=list)  #: 'channel:benchside' left out
 
     @property
     def n_exposures(self) -> int:
@@ -158,6 +161,8 @@ class SuperRSS:
         meta = {'PLANE': self.plane, 'RSSSTAGE': self.stage or 'unknown'}
         if self.sky_penalty:
             meta['SKYPEN'] = float(self.sky_penalty)
+        if self.excluded_cameras:
+            meta['EXCLCAM'] = ','.join(self.excluded_cameras)
         names = {'header': 'OVR_HDR', 'mixed': 'OVR_MIX', 'nocheck': 'OVR_NCHK'}
         for key, flag in self.overrides.items():
             if flag and key in names:
@@ -236,6 +241,32 @@ class SuperRSS:
                         ', '.join(f'{c}:{n}' for c, n in out.items() if n))
         return out
 
+    def exclude_cameras(self, cameras) -> Dict[str, int]:
+        """Leave whole cameras out of every view: their fibres become no-data (mask=True,
+        var=inf), as :meth:`mask_bad_fibres` does, so the coverage simply goes shallower there.
+
+        ``cameras``: see :func:`parse_cameras` (e.g. ``'green:2B'``). Use it for a detector
+        whose data are untrustworthy for the science at hand, e.g. green 2B (CAMSN 20011,
+        ADC bit-4/5 leak) in narrowband or faint-diffuse work. Returns {camera: n_fibres}."""
+        out: Dict[str, int] = {}
+        for c, b in parse_cameras(cameras):
+            st = self.channels.get(c)
+            label = f'{c}:{b}'
+            if st is None:
+                out[label] = 0
+                continue
+            if st.benchside is None:
+                raise ValueError(f'{c}: no BENCHSIDE recorded, cannot exclude {label}')
+            sel = st.benchside == b
+            st.mask[sel, :] = True
+            st.var[sel, :] = np.inf
+            out[label] = int(sel.sum())
+            if label not in self.excluded_cameras:
+                self.excluded_cameras.append(label)
+        logger.info('excluded cameras (no-data): %s',
+                    ', '.join(f'{k}:{n} fibres' for k, n in out.items()) or 'none')
+        return out
+
     def apply_scales(self, scales: Dict[str, float]) -> None:
         """Apply per-exposure photometric scales in place: flux *= s, var *= s^2, for the scale
         RATIO needed to reach the target (so it composes with any scale applied at build). Records
@@ -256,6 +287,32 @@ class SuperRSS:
         scales = ', '.join(f'{e.scale:.3f}' for e in self.exposures)
         return (f'SuperRSS[{self.field}] {self.n_exposures} exposure(s), plane={self.plane}, '
                 f'stage={self.stage or "?"}, fibres per channel: {chans}; scales: {scales}')
+
+
+def parse_cameras(cameras) -> List[tuple]:
+    """Camera specs -> [(channel, benchside)], e.g. 'green:2B' -> [('green', '2B')].
+
+    Accepts None / '' (none), one string or a list; a string may hold several specs separated
+    by commas or spaces. Each spec is CHANNEL:BENCHSIDE, also written CHANNEL BENCHSIDE as one
+    word ('green2B'). Raises ValueError for anything else."""
+    if cameras is None:
+        return []
+    items = [cameras] if isinstance(cameras, str) else list(cameras)
+    specs = []
+    for item in items:
+        for tok in str(item).replace(',', ' ').split():
+            t = tok.strip()
+            if ':' in t:
+                ch, bs = t.split(':', 1)
+            else:
+                ch = next((c for c in CHANNELS if t.lower().startswith(c)), None)
+                bs = t[len(ch):] if ch else ''
+            ch, bs = (ch or '').strip().lower(), bs.strip().upper()
+            if ch not in CHANNELS or len(bs) != 2 or bs[0] not in '1234' or bs[1] not in 'AB':
+                raise ValueError(f'camera {tok!r}: expected CHANNEL:BENCHSIDE, e.g. green:2B')
+            if (ch, bs) not in specs:
+                specs.append((ch, bs))
+    return specs
 
 
 def _read_channel(hdul, flux_ext, err_ext, sky_penalty=0.0):
@@ -413,10 +470,15 @@ def load_exposure(rss_path, *, plane='auto', channels=None, sky_penalty=0.0, sta
                                     f'combine the ff_skysub stage or drop --sky-penalty')
             w, f, v, m, ra, dec, om = _read_channel(hd, flux_ext, err_ext, sky_penalty=sky_penalty)
             nb = no_bridge_mask(hd)
+            fm = hd['FIBERMAP'].data if 'FIBERMAP' in hd else None
+            bsd = (np.array([str(x).strip().upper() for x in fm['BENCHSIDE']])
+                   if fm is not None and 'BENCHSIDE' in fm.names and len(fm) == f.shape[0]
+                   else None)
         if to_per_second:
             f = f / exptime
             v = v / (exptime * exptime)                 # variance of counts/s
-        data[c] = dict(wave=w, flux=f, var=v, mask=m, ra=ra, dec=dec, solid_angle=om, nobridge=nb)
+        data[c] = dict(wave=w, flux=f, var=v, mask=m, ra=ra, dec=dec, solid_angle=om, nobridge=nb,
+                       benchside=bsd)
 
     distinct = sorted(set(stages.values()))
     if len(distinct) > 1 and not allow_mixed_stage:
@@ -431,7 +493,7 @@ def load_exposure(rss_path, *, plane='auto', channels=None, sky_penalty=0.0, sta
 
 def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reject_bad_fibres=True,
                     sky_penalty=0.0, stage='auto', check_stages=True, allow_header_mismatch=False,
-                    allow_mixed_stage=False):
+                    allow_mixed_stage=False, exclude_cameras=None):
     """Assemble a field's exposures into a :class:`SuperRSS`.
 
     ``rss_paths`` may list any channel -- and any stage -- of each exposure and may repeat an
@@ -447,6 +509,9 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
     ``reject_bad_fibres`` (default True) masks strongly-negative (broken / over-subtracted) fibres
     as no-data via :meth:`mask_bad_fibres`, so they leave a shallower coverage rather than negative
     holes in the co-add.
+
+    ``exclude_cameras`` (e.g. ``'green:2B'``, see :func:`parse_cameras`) leaves whole cameras
+    out as no-data (:meth:`SuperRSS.exclude_cameras`); recorded as EXCLCAM in the provenance.
 
     ``plane``, ``check_stages``, ``allow_header_mismatch`` and ``allow_mixed_stage`` -> see
     :func:`load_exposure`. Exposures at different stages raise
@@ -526,7 +591,7 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
         exposures.append(meta)
         for c, d in data.items():
             a = acc.setdefault(c, dict(ra=[], dec=[], wave=[], flux=[], var=[], mask=[],
-                                       solid=[], exp=[], nobridge=[]))
+                                       solid=[], exp=[], nobridge=[], benchside=[]))
             n = d['flux'].shape[0]
             a['ra'].append(d['ra']); a['dec'].append(d['dec']); a['wave'].append(d['wave'])
             a['flux'].append((d['flux'] * sc).astype(np.float32))
@@ -535,6 +600,7 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
             a['exp'].append(np.full(n, idx, dtype=np.int32))
             nb = d.get('nobridge')
             a['nobridge'].append(np.zeros(d['flux'].shape, bool) if nb is None else nb)
+            a['benchside'].append(d.get('benchside'))
 
     channels_out: Dict[str, ChannelStack] = {}
     for c, a in acc.items():
@@ -544,7 +610,9 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
             wave=np.concatenate(a['wave'], axis=0), flux=np.concatenate(a['flux'], axis=0),
             var=np.concatenate(a['var'], axis=0), mask=np.concatenate(a['mask'], axis=0),
             solid_angle=np.concatenate(a['solid']), exposure=np.concatenate(a['exp']),
-            nobridge=np.concatenate(a['nobridge'], axis=0))
+            nobridge=np.concatenate(a['nobridge'], axis=0),
+            benchside=(np.concatenate(a['benchside'])
+                       if all(b is not None for b in a['benchside']) else None))
 
     overrides = {k: True for k, v in (('header', allow_header_mismatch),
                                        ('mixed', allow_mixed_stage), ('nocheck', not check_stages))
@@ -552,6 +620,8 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
     sr = SuperRSS(field=field_name, plane=plane_resolved, bunit=bunit,
                   exposures=exposures, channels=channels_out, stage=stage, overrides=overrides,
                   sky_penalty=float(sky_penalty or 0.0))
+    if exclude_cameras:
+        sr.exclude_cameras(exclude_cameras)
     if reject_bad_fibres:
         sr.mask_bad_fibres()
     logger.info(sr.summary())

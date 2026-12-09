@@ -163,6 +163,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                         'stages; recorded as OVR_HDR in the output header')
     p.add_argument('--keep-bad-fibres', action='store_true',
                    help='do NOT mask strongly-negative (broken) fibres as no-data')
+    p.add_argument('--exclude-camera', action='append', default=[], metavar='CHANNEL:BENCHSIDE',
+                   dest='exclude_camera',
+                   help='leave a whole camera out (no-data), e.g. green:2B (ADC bit leak) for '
+                        'narrowband work; repeatable; recorded as EXCLCAM in the output header')
     p.add_argument('--scale-transparency', action='store_true',
                    help='scale exposures to a common throughput via the in-field point source(s)')
     p.add_argument('--scale-radius', type=float, default=2.0,
@@ -191,7 +195,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                              reject_bad_fibres=not args.keep_bad_fibres, stage=args.stage,
                              sky_penalty=args.sky_penalty,
                              allow_mixed_stage=args.allow_mixed_stage,
-                             allow_header_mismatch=args.allow_header_mismatch)
+                             allow_header_mismatch=args.allow_header_mismatch,
+                             exclude_cameras=args.exclude_camera or None)
         logger.info(sr.summary())
 
         if args.scale_transparency:

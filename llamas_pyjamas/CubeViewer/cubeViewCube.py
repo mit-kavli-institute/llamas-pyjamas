@@ -329,6 +329,8 @@ class CoaddCubeScene(SpectralScene):
             meta['PLANE'] = cube_plane(hdr)
             if 'RSSSTAGE' in hdr:
                 meta['RSSSTAGE'] = str(hdr['RSSSTAGE'])
+            if 'EXCLCAM' in hdr:                           # cameras left out at combine time
+                meta['EXCLCAM'] = str(hdr['EXCLCAM'])
             return CoaddCube(data=data, var=var, wave=wave, coverage=cov, nexp=nexp,
                              wcs=WCS(hdr), bunit=hdr.get('BUNIT', ''), meta=meta)
 
@@ -369,7 +371,8 @@ class CoaddCubeScene(SpectralScene):
             # Rebuild from exactly the recorded files, in the plane the cube was combined in
             # (a legacy cube's plane comes from its BUNIT); the safety checks ran at combine time.
             sr = build_super_rss(paths, plane=ref_cube.meta.get('PLANE') or 'auto', stage=None,
-                                 check_stages=False, allow_mixed_stage=True)
+                                 check_stages=False, allow_mixed_stage=True,
+                                 exclude_cameras=ref_cube.meta.get('EXCLCAM') or None)
             try:                                          # match the combine's photometric scaling
                 sr.apply_scales(transparency_scales(sr))
             except Exception as exc:                      # noqa: BLE001
