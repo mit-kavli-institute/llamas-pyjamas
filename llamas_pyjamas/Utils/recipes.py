@@ -97,6 +97,32 @@ def pipeline_version():
     return str(getattr(sys.modules.get('llamas_pyjamas'), '__version__', 'unknown'))
 
 
+_GIT_VERSION = None
+
+
+def pipeline_git_version():
+    """Short git commit of the code being run, '+dirty' when it has uncommitted changes
+    to tracked files; 'unknown' outside a git checkout. Computed once per process."""
+    global _GIT_VERSION
+    if _GIT_VERSION is None:
+        import os
+        import subprocess
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        try:
+            head = subprocess.run(['git', '-C', here, 'rev-parse', '--short=10', 'HEAD'],
+                                  capture_output=True, text=True, timeout=10)
+            dirty = subprocess.run(['git', '-C', here, 'status', '--porcelain',
+                                    '--untracked-files=no', '--', here],
+                                   capture_output=True, text=True, timeout=10)
+            if head.returncode == 0 and head.stdout.strip():
+                _GIT_VERSION = head.stdout.strip() + ('+dirty' if dirty.stdout.strip() else '')
+            else:
+                _GIT_VERSION = 'unknown'
+        except (OSError, subprocess.SubprocessError):
+            _GIT_VERSION = 'unknown'
+    return _GIT_VERSION
+
+
 #: Extraction methods recorded as EXTMETH ('optimal' is the user-facing alias of 'horne').
 EXTRACT_METHODS = ('horne', 'boxcar', 'legacy')
 #: Method of products made before EXTMETH was recorded: the pipeline default until 2026-11-15.
@@ -178,13 +204,14 @@ def copy_extraction_method(source, target):
 
 
 def stamp_recipe(header, recipe, method=None, halfwidth=None):
-    """Write RECIPE, RCPHASH, PIPEVER, FIBIDS and the extraction method (EXTMETH, EXTHW;
+    """Write RECIPE, RCPHASH, PIPEVER, GITVER, FIBIDS and the extraction method (EXTMETH, EXTHW;
     :func:`stamp_extraction_method`) into a FITS header (or dict); returns it."""
     if isinstance(recipe, str):
         recipe = get_recipe(recipe)
     header['RECIPE'] = (recipe.name, 'Processing recipe (Utils/recipes.py)')
     header['RCPHASH'] = (recipe_hash(recipe), 'Hash of the recipe and product format')
     header['PIPEVER'] = (pipeline_version(), 'llamas_pyjamas version')
+    header['GITVER'] = (pipeline_git_version(), 'llamas_pyjamas git commit (+dirty: uncommitted)')
     header['FIBIDS'] = (recipe.fibre_ids, 'Fibre-id convention of per-fibre tables')
     stamp_extraction_method(header, method, halfwidth)
     return header

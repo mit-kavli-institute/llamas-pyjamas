@@ -257,6 +257,9 @@ def bias_correct_frame(fits_file, output_dir, slow_bias=None, fast_bias=None,
         prov = expected_provenance(primary_hdr, slow_bias, fast_bias, dark, scale)
         prim = out_hdus[0].header
         prim['BFVER'] = (prov['BFVER'], 'Bias-first version (2: true orientation + dark)')
+        # The code that made this product (a record only: not part of the resume checks).
+        from llamas_pyjamas.Utils.recipes import pipeline_git_version
+        prim['GITVER'] = (pipeline_git_version(), 'llamas_pyjamas git commit (+dirty: uncommitted)')
         prim['BIASFILE'] = (os.path.abspath(masterbiasfile) if masterbiasfile else 'none',
                             'Master bias file')
         prim['BIASID'] = (prov['BIASID'], 'Master bias identity (name, size, mtime)')
