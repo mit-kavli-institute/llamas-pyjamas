@@ -23,7 +23,7 @@ from astropy.io import fits
 import llamas_pyjamas.Bias.darkLlamas as dl
 from llamas_pyjamas.Bias import camera_of_header, match_camera_hdu, verify_camera_hdu
 from llamas_pyjamas.Bias.biasChecking import _MASK_CACHE, _cache_mask, _cached_mask
-from llamas_pyjamas.Bias.biasFirst import (bias_correct_frame, dark_summary,
+from llamas_pyjamas.Bias.biasFirst import (BFVER, bias_correct_frame, dark_summary,
                                            expected_provenance, provenance_of)
 from llamas_pyjamas.Bias.biasFirstResume import is_product_of, redo_stale_frames
 from llamas_pyjamas.Extract.extractLlamas import ExtractLlamas, aperture_sum, dark_variance
@@ -300,7 +300,7 @@ def test_bias_first_recovers_signal_exactly_for_every_colour(night):
     out = correct(night, master)
     views = pipeline_view(out)
     with fits.open(out) as hdul, fits.open(night.sci) as raw:
-        assert hdul[0].header['BFVER'] == 2 and hdul[0].header['DARKID'] == master.darkid
+        assert hdul[0].header['BFVER'] == BFVER and hdul[0].header['DARKID'] == master.darkid
         for x, y in zip(raw[1:], hdul[1:]):
             assert np.array_equal(y.data[NY:], x.data[NY:].astype(np.float32))  # metadata row
     for cam, (_b, dark, signal) in night.data.items():

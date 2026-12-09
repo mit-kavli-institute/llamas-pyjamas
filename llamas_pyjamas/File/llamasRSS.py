@@ -155,10 +155,86 @@ MASK_NO_COUNTS = np.int16(16)             # bad: extraction wrote no data here (
 MASK_CR_PARTIAL = np.int16(128)           # informational: Horne value measured from the pixels
                                           # around cosmic-ray pixels (larger error)
 MASK_CR_MISSING = np.int16(256)           # bad: cosmic ray in the aperture; no data (NaN)
+MASK_BAD_FIBRE = np.int16(512)            # bad: fibre in the fixed bad-fibre table (config
+                                          # ``bad_fibres``; see apply_bad_fibre_table)
 MASK_INFO_BITS = np.int16(MASK_FLAT_LAMP_ONLY | MASK_UNMAPPED_FIBRE_INTERP | MASK_CR_PARTIAL)
 #: Gaps a resampler must leave as gaps (never interpolate across), so that other fibres and
 #: other exposures fill them.
 MASK_NO_BRIDGE_BITS = np.int16(MASK_CR_MISSING)
+
+#: Fixed bad-fibre table: {(channel, benchside): FIBER_IDs}. The same every night by design
+#: (RS, 2026-12-08): the 15 green 2B fibres with the worst additive-continuum residual
+#: (low-throughput fibres; see the green 2B notes in Bias/README.md). Config ``bad_fibres``
+#: overrides it; 'none' turns it off.
+DEFAULT_BAD_FIBRES = {('green', '2B'): (0, 1, 11, 142, 148, 152, 162, 182, 185, 198, 206, 208,
+                                        261, 265, 281)}
+
+
+def bad_fibre_table(config=None):
+    """The bad-fibre table from config ``bad_fibres``.
+
+    Unset: :data:`DEFAULT_BAD_FIBRES`. 'none': empty. Otherwise entries separated by ';',
+    each ``channel:benchside:id,id,...``, e.g. ``green:2B:0,1,11; red:1A:40``.
+    """
+    value = (config or {}).get('bad_fibres', None)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return {k: tuple(v) for k, v in DEFAULT_BAD_FIBRES.items()}
+    if isinstance(value, dict):
+        return {k: tuple(int(i) for i in v) for k, v in value.items()}
+    if value is False:
+        return {}
+    if isinstance(value, (list, tuple)):        # reduce.py's parser splits values on commas
+        value = ','.join(str(v).strip() for v in value)
+    text = str(value).strip()
+    if text.lower() in ('none', 'off', 'false'):
+        return {}
+    table = {}
+    for entry in text.split(';'):
+        if not entry.strip():
+            continue
+        parts = entry.split(':')
+        if len(parts) != 3:
+            raise ValueError(f"bad_fibres entry {entry!r}: expected channel:benchside:ids")
+        key = (parts[0].strip().lower(), parts[1].strip().upper())
+        ids = tuple(int(i) for i in parts[2].replace(' ', '').split(',') if i)
+        table[key] = tuple(sorted(set(table.get(key, ()) + ids)))
+    return table
+
+
+def apply_bad_fibre_table(path, table):
+    """OR :data:`MASK_BAD_FIBRE` into the MASK rows of the table's fibres in one RSS file.
+
+    The channel is the primary CHANNEL; rows are matched on FIBERMAP (BENCHSIDE, FIBER_ID).
+    Stamps BADFIBN (rows masked) and BADFIBS (the table entries for this channel). Returns
+    the number of rows masked. A file without MASK or FIBERMAP is left alone (returns 0).
+    """
+    if not table:
+        return 0
+    with fits.open(path, mode='update') as hdul:
+        names = [h.name for h in hdul]
+        if 'MASK' not in names or 'FIBERMAP' not in names:
+            logger.warning('apply_bad_fibre_table: %s has no MASK/FIBERMAP; skipped', path)
+            return 0
+        prim = hdul[0].header
+        channel = str(prim.get('CHANNEL', '')).strip().lower()
+        fm = hdul['FIBERMAP'].data
+        bench = np.char.strip(np.asarray(fm['BENCHSIDE']).astype(str))
+        fid = np.asarray(fm['FIBER_ID']).astype(int)
+        rows = np.zeros(fid.size, bool)
+        used = []
+        for (ch, bs), ids in table.items():
+            if ch != channel:
+                continue
+            rows |= (bench == bs) & np.isin(fid, list(ids))
+            used.append(f"{bs}:{','.join(str(i) for i in ids)}")
+        mask = hdul['MASK'].data
+        if rows.any():
+            mask[rows, :] = mask[rows, :] | MASK_BAD_FIBRE
+            hdul['MASK'].data = mask
+        prim['BADFIBN'] = (int(rows.sum()), 'Rows masked by the bad-fibre table (MASK 512)')
+        prim['BADFIBS'] = ((';'.join(used) or 'none')[:68], 'Bad-fibre table entries applied')
+        hdul.flush()
+    return int(rows.sum())
 
 
 def skysub_extname(hdul):

@@ -90,6 +90,7 @@ from llamas_pyjamas.Flat.fibreFlat import (FFVER, FFVER_CHANGES, FIBRE_FLAT_SHAP
                                            reduce_twilights, load_twilights,
                                            apply_fibre_flat_to_rss,
                                            assess_fibre_flat)
+from llamas_pyjamas.File.llamasRSS import apply_bad_fibre_table, bad_fibre_table
 
 _linefile = os.path.join(LUT_DIR, '')
 
@@ -169,6 +170,14 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     print("\n" + "=" * 60)
     print("PIPELINE PRE-FLIGHT CHECK")
     print("=" * 60)
+
+    # Bad-fibre table: parse now, not hours into the run
+    try:
+        _bad = bad_fibre_table(config)
+        print("Bad-fibre table: " + ('; '.join(f"{c} {b}: {len(v)} fibres"
+                                              for (c, b), v in sorted(_bad.items())) or 'none'))
+    except ValueError as exc:
+        errors.append(f"bad_fibres: {exc}")
 
     # ------------------------------------------------------------------
     # 1. Package directory checks — fail immediately if missing
@@ -4370,6 +4379,11 @@ def main(config_path):
                     ff_output = rss_file.replace('.fits', '_FF.fits')
                     apply_fibre_flat_to_rss(rss_file, corrections_file,
                                            ff_output, stats=_ff_stats)
+                    # Fixed bad-fibre table (MASK 512), before any sky stage reads the FF file
+                    _nbad = apply_bad_fibre_table(ff_output, bad_fibre_table(config))
+                    if _nbad:
+                        logger.info(f"Bad-fibre table: {_nbad} row(s) masked in "
+                                    f"{os.path.basename(ff_output)}")
                     _run_record['written'].add(os.path.basename(ff_output))
                     print(f"  FF RSS: {os.path.basename(ff_output)}")
                 report_fibre_flat(reporter, corrections_file,
