@@ -119,6 +119,10 @@ as the science (CubeViewer records it; `--sensfunc-stage` declares it for an old
 - **Co-add image** (image mode) — a DS9-ready FITS with the same `VAR`/`COVERAGE`/`NEXP` maps.
 - **Depth maps** — `COVERAGE` (fibres per pixel) and `NEXP` (distinct dithers), the deep-core /
   shallow-halo record shown on the [overview page](README.md#what-stacking-a-dithered-field-means-here).
+  The co-add image shows the **full field of view** by default (every spaxel any exposure covers).
+  The shallow halo is noisier and can be biased right at partial-coverage edges; pass
+  `--min-coverage-frac 0.7` to mask spaxels shallower than 70 % of the peak `NEXP` (deep core only).
+  The cube always keeps every spaxel.
 
 Broken fibres (a couple per exposure that read strongly negative) are masked as *no-data* by default so
 they don't punch holes in the co-add; pass `--keep-bad-fibres` to disable that.

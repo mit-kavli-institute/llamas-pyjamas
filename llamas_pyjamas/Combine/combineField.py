@@ -138,8 +138,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument('--pixscale', type=float, default=0.5, help='output pixel scale, arcsec')
     p.add_argument('--min-coverage', type=int, default=1, dest='min_coverage')
     p.add_argument('--min-coverage-frac', type=float, default=COVERAGE_FRAC_MIN, dest='min_coverage_frac',
-                   help='exclude image spaxels shallower than this fraction of peak NEXP (biased at '
-                        'partial-coverage boundaries; default %(default)s). 0 keeps all. The cube (--cube) '
+                   help='exclude image spaxels shallower than this fraction of peak NEXP (noisy/biased at '
+                        'partial-coverage boundaries; default %(default)s = full field; 0.7 = deep core). The cube (--cube) '
                         'always keeps every spaxel; this only masks the 2-D image.')
     p.add_argument('--cube', action='store_true',
                    help='build an (RA,DEC,wave) cube (single channel) instead of a 2-D image')

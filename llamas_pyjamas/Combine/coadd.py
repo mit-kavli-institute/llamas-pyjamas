@@ -59,10 +59,12 @@ def whitelight_floor(wave_min, wave_max):
 
 
 # Default coverage-depth floor for WHITE-LIGHT / collapsed views, as a fraction of the field's peak
-# NEXP. Spaxels shallower than this are built from only a few dithers' edge-of-IFU fibres, so the
-# co-add value is BIASED and its variance is under-estimated. Default-EXCLUDED from images/stats but
-# NEVER discarded from the cube -- the coverage/NEXP maps stay so the mask is reversible.
-COVERAGE_FRAC_MIN = 0.7
+# NEXP. 0 (the default) shows the FULL field of view: every spaxel any exposure covers. Shallow
+# spaxels (a few dithers' edge-of-IFU fibres) are noisier and can be biased at partial-coverage
+# boundaries, so a positive value (e.g. 0.7 = deep core only) masks them from images/stats; the
+# cube never discards spaxels, and the coverage/NEXP maps are always written so any floor can be
+# applied afterwards. (RS 2026-12-09: full field must be the pipeline default; was 0.7.)
+COVERAGE_FRAC_MIN = 0.0
 
 # Grid guards: a mis-pointed/mislabelled exposure (wrong OBJECT, garbage RA/DEC, bogus WCS solve)
 # can place fibres degrees away and size the grid across the sky -> an OOM. A LLAMAS field + dithers
