@@ -341,6 +341,7 @@ def fit_moffat(image, x0, y0, *, r_fit: float = 10.0, var=None, r_stamp: float =
     fwhm0 = float(2.0 * (np.nanmax(above) if above.size else 1.5))
     beta0 = 2.5
     alpha0 = max(0.6, 0.5 * fwhm0 / np.sqrt(2 ** (1 / beta0) - 1))
+    alpha0 = min(alpha0, 0.5 * r_fit)               # a noisy stamp can seed a width outside the bounds
 
     if elliptical:
         p0 = [amp0, float(x0), float(y0), alpha0, alpha0, 0.0, beta0, bg0]
