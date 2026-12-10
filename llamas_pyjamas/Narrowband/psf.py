@@ -300,7 +300,7 @@ def _moffat2d_ell(yy, xx, amp, x0, y0, ax, ay, theta, beta, bg):
 
 
 def fit_moffat(image, x0, y0, *, r_fit: float = 10.0, var=None, r_stamp: float = 12.0,
-               recentroid_r: float = 3.0, elliptical: bool = False):
+               recentroid_r: float = 3.0, elliptical: bool = False, loss: str = 'soft_l1'):
     """Fit a 2-D Moffat to a point source near ``(x0, y0)`` in ``image``.
 
     ``elliptical=False`` fits a circular Moffat (params ``amp,x0,y0,alpha,beta,bg``); ``elliptical=True``
@@ -360,7 +360,7 @@ def fit_moffat(image, x0, y0, *, r_fit: float = 10.0, var=None, r_stamp: float =
             # soft_l1 robust loss (below) resists the odd outlier without the pathological 1/var weighting
             return _moffat2d(yd, xd, p[0], p[1], p[2], abs(p[3]), abs(p[4]), p[5]) - zd
 
-    sol = least_squares(resid, p0, bounds=(lo, hi), loss='soft_l1', f_scale=0.1, max_nfev=8000)
+    sol = least_squares(resid, p0, bounds=(lo, hi), loss=loss, f_scale=0.1, max_nfev=8000)
     r = int(np.ceil(r_stamp))
     ry = np.arange(-r, r + 1).astype(float)
     rx = ry.copy()

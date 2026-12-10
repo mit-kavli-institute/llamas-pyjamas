@@ -157,6 +157,35 @@ def run(cube_path: str, z, radec: Sequence[Tuple[float, float]], *,
                             pars['alpha'], pars['beta'], pars['fwhm'])
         psf_for_layers = psfs                              # per-QSO PSFs
         psf_ref = psfs[0]
+    elif psf_model == 'selfpsf':
+        # Each QSO's OWN continuum image is its PSF (no analytic shape). The stacked-fibre PSF has a
+        # sharper core and less shoulder than any Moffat, which over-subtracts the shoulder (seen in the
+        # +2500 km/s control as well, 2026-12-10). Elliptical Moffats are fit only to fix the centres and
+        # to remove each NEIGHBOUR's light from a QSO's stamp before it is cut (pairs sit 10-30 px apart).
+        fits_ = [P.fit_moffat(cimg, gx, gy, r_fit=moffat_r_fit, var=vcimg, r_stamp=r_stamp,
+                              elliptical=True) for gx, gy in guesses]
+        centers = [(p['x0'], p['y0']) for p, _ in fits_]
+        moff = [m for _, m in fits_]
+        clean = np.where(np.isfinite(cimg), cimg, 0.0)
+        a_c, _, _ = P.fit_point_sources(clean, moff, centers, var=vcimg)
+        ny_, nx_ = cimg.shape
+        renders = [a * m.render(cx, cy, (ny_, nx_)) for a, m, (cx, cy) in zip(a_c, moff, centers)]
+        psfs = []
+        for k, (cx, cy) in enumerate(centers):
+            img_k = cimg - sum(r_ for j, r_ in enumerate(renders) if j != k)
+            pm = P.psf_from_image(img_k, cx, cy, r_stamp=r_stamp, recenter=False)
+            # a square stamp edge prints a box (stamp noise / background x per-slice amplitude):
+            # taper to a circle, cosine roll-off over the outer third of r_stamp
+            rr = np.hypot(*np.meshgrid(pm.rx, pm.ry))
+            r1 = 2.0 * r_stamp / 3.0
+            w = np.clip(0.5 * (1 + np.cos(np.pi * (rr - r1) / (r_stamp - r1))), 0.0, 1.0)
+            g = pm.grid * np.where(rr <= r1, 1.0, w)
+            pm.grid = g / g.sum() if g.sum() > 0 else g
+            psfs.append(pm)
+            logger.info('QSO selfpsf: guess (%.2f,%.2f) -> centre (%.2f,%.2f); %d neighbour(s) removed '
+                        'from its stamp', guesses[k][0], guesses[k][1], cx, cy, len(centers) - 1)
+        psf_for_layers = psfs
+        psf_ref = psfs[0]
     else:  # 'empirical' — iterative re-centroid + one shared chromatic empirical PSF
         centers = [P.image_centroid(cimg, gx, gy, r=recentroid_r) if recentroid_r and recentroid_r > 0
                    else (gx, gy) for gx, gy in guesses]
