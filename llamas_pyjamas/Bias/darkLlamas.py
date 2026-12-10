@@ -539,6 +539,9 @@ def build_master_dark(group, bias_path, out_dir, qa_dir=None):
     prim['BIASID'] = (bias_id(bias_path), 'Master bias identity (name, size, mtime)')
     prim['DARKID'] = (darkid, 'Master dark identity')
     prim['DARKALG'] = (ALGORITHM, 'Master dark algorithm version')
+    # The code that made it (a record only: DARKID, not this, decides reuse).
+    from llamas_pyjamas.Utils.recipes import pipeline_git_version
+    prim['GITVER'] = (pipeline_git_version(), 'llamas_pyjamas git commit (+dirty: uncommitted)')
     for path_in in group.files:
         prim.add_history(f"dark: {os.path.basename(path_in)}")
     for label, reason in skipped:
