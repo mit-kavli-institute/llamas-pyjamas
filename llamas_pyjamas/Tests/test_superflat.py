@@ -300,6 +300,76 @@ def test_missing_superflat_is_a_warning_in_the_report(tmp_path):
     assert not any('superflat' in w for w in warns) and 'no superflat (off)' in report
 
 
+# --- reduce.py wiring -------------------------------------------------------------------
+
+def _science_pairs(tmp_path, monkeypatch, n_a=3, n_b=3):
+    """(pkl, science FITS) pairs whose headers give the frame's pointing and exposure, with
+    reduce.correct_wavelengths returning the synthetic extraction of each pickle."""
+    import llamas_pyjamas.reduce as reduce_mod
+    pairs, by_pkl = [], {}
+    for i, f in enumerate(frames(n_a, n_b)):
+        orig = str(tmp_path / f'LLAMAS_frame{i}.fits')
+        hdr = fits.Header({'RA': f['pointing'][0], 'DEC': f['pointing'][1], 'EXPTIME': 1800.0})
+        fits.PrimaryHDU(header=hdr).writeto(orig)
+        pkl = str(tmp_path / f'LLAMAS_frame{i}_extract.pkl')
+        by_pkl[pkl] = f['load']
+        pairs.append((pkl, orig))
+    monkeypatch.setattr(reduce_mod, 'correct_wavelengths',
+                        lambda pkl, soln=None: (by_pkl[pkl](), fits.Header()))
+    return pairs
+
+
+def test_reduce_stage_builds_the_superflat_from_the_science_frames(tmp_path, monkeypatch):
+    from llamas_pyjamas.reduce import recipe_matrix, stale_products, superflat_stage
+    corr = write_twilight(tmp_path)
+    msg = superflat_stage({}, corr, _science_pairs(tmp_path, monkeypatch))
+    assert 'built from 6 frames in 2 fields' in msg
+    assert sf.superflat_state(corr) == 'run'
+    rows = {name: why for name, _, why in recipe_matrix(str(tmp_path), str(tmp_path),
+                                                        str(tmp_path))}
+    assert sf.SCALE_FILE in rows and rows[sf.SCALE_FILE] is None
+    assert not [p for p, _ in stale_products(str(tmp_path), str(tmp_path))
+                if p.endswith(sf.SCALE_FILE)]
+    with fits.open(tmp_path / sf.SCALE_FILE, mode='update') as h:
+        h[0].header['FFVER'] = FFVER - 1
+    assert [why for p, why in stale_products(str(tmp_path), str(tmp_path))
+            if p.endswith(sf.SCALE_FILE)] == [f"superflat for FFVER {FFVER - 1}, now {FFVER}"]
+
+
+def test_resumed_run_reuses_the_superflat_and_never_adds_one_silently(tmp_path, monkeypatch):
+    from llamas_pyjamas.reduce import superflat_stage
+    pairs = _science_pairs(tmp_path, monkeypatch)
+    corr = write_twilight(tmp_path)
+    # base RSS of 2 frames exist, made with the twilight-only flat: no superflat is added
+    msg = superflat_stage({}, corr, pairs[2:], n_done=2)
+    assert 'clobber' in msg and sf.superflat_state(corr) is None
+    # base RSS exist and the flat already holds the superflat: reused untouched
+    superflat_stage({}, corr, pairs)
+    with open(corr, 'rb') as fh:
+        before = fh.read()
+    msg = superflat_stage({}, corr, pairs[2:], n_done=2)
+    assert msg.startswith('RESUME') and sf.superflat_state(corr) == 'run'
+    with open(corr, 'rb') as fh:
+        assert fh.read() == before
+
+
+def test_reduce_stage_failure_keeps_the_twilight_levels(tmp_path, monkeypatch):
+    import llamas_pyjamas.reduce as reduce_mod
+    corr = write_twilight(tmp_path)
+    _, twi = corrections(corr)
+    pairs = _science_pairs(tmp_path, monkeypatch)
+
+    def broken(*a, **k):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(sf, 'build_superflat', broken)
+    msg = reduce_mod.superflat_stage({}, corr, pairs)
+    assert 'failed' in msg
+    h, now = corrections(corr)
+    assert h['SFLAT'] == 'none' and 'boom' in h['SFLATWHY']
+    for k in twi:
+        np.testing.assert_array_equal(now[k], twi[k])
+
+
 def test_bad_settings_are_refused():
     with pytest.raises(ValueError):
         sf.superflat_settings({'superflat': 'sometimes'})

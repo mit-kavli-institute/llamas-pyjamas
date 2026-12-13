@@ -91,6 +91,10 @@ from llamas_pyjamas.Flat.fibreFlat import (FFVER, FFVER_CHANGES, FIBRE_FLAT_SHAP
                                            apply_fibre_flat_to_rss,
                                            assess_fibre_flat)
 from llamas_pyjamas.File.llamasRSS import apply_bad_fibre_table, bad_fibre_table
+from llamas_pyjamas.Flat.superFlat import (SCALE_FILE as SUPERFLAT_SCALE_FILE,
+                                           finalise_corrections, run_superflat_stage,
+                                           superflat_settings, superflat_state)
+from llamas_pyjamas.Utils.utils import exposure_time
 
 _linefile = os.path.join(LUT_DIR, '')
 
@@ -280,6 +284,11 @@ def validate_pipeline_config(config: dict, config_path: str) -> bool:
     except (TypeError, ValueError):
         errors.append(f"'dark_min_exptime_frac' is not a number: "
                       f"{config.get('dark_min_exptime_frac')!r}")
+
+    try:
+        superflat_settings(config)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     if 'disk_estimate_factor' in config:
         warnings.append("'disk_estimate_factor' is no longer used: the disk-space check now "
@@ -758,6 +767,77 @@ def build_fibre_flat_corrections(config, flat_field_dir, twilight_pkls):
         corrections_file = compute_fibre_flat_lamp_only(smooth_models_file, flat_field_dir)
         print("Fibre flat computed (lamp-only method)")
     return corrections_file
+
+
+def superflat_frames(science_pkl_pairs, arc_soln=None):
+    """The superflat stage's frame list: name, exposure, pointing and a loader per science frame.
+
+    Header values come from the original science FITS (as the sky loop's); the loader runs
+    ``correct_wavelengths`` on the frame's extraction pickle, in memory only.
+    """
+    frames = []
+    for pkl, orig in science_pkl_pairs:
+        hdr = fits.getheader(orig, 0)
+        ra, dec, _ = _pointing_from_header(hdr)
+        frames.append({'name': os.path.basename(orig), 'exptime': exposure_time(hdr, 0.0),
+                       'pointing': None if (ra, dec) == (0.0, 0.0) else (ra, dec),
+                       'load': lambda pkl=pkl: correct_wavelengths(pkl, soln=arc_soln)[0]})
+    return frames
+
+
+def superflat_stage(config, corrections_file, science_pkl_pairs, n_done=0):
+    """Night-sky superflat into ``corrections_file`` (Flat/superFlat.py), before the sky loop.
+
+    Runs before any base RSS of the run is written, so the base sky model and the fibre-flat
+    stage both get ``C_i * s_i``. ``n_done`` is the number of the run's science frames whose
+    base RSS already exists (a resumed run): their sky models were made with the flat on disk,
+    so a superflat already in it is reused, and one that is not there is not added (the user
+    is told to re-run with clobber). Never fatal: a failure leaves ``s_i = 1``. Returns a
+    one-line status, or None when there is no corrections file.
+    """
+    if not (corrections_file and os.path.exists(corrections_file)):
+        return None
+    state = superflat_state(corrections_file)
+    mode, _ = superflat_settings(config)
+    if n_done and state is not None:
+        msg = f"RESUME: reusing the fibre flat's night-sky superflat (SFLAT = {state})"
+        print(msg)
+        logger.info(msg)
+        return msg
+    if n_done and mode != 'off':
+        msg = (f"Night-sky superflat not built: {n_done} frame(s) already have base RSS made with "
+               f"the twilight-only fibre flat. Re-run with clobber = true to add it.")
+        print(f"WARNING: {msg}")
+        logger.warning(msg, extra={'summarised': True})
+        return msg
+    print("\n" + "=" * 60)
+    print("NIGHT-SKY SUPERFLAT")
+    print("=" * 60)
+    try:
+        info = run_superflat_stage(corrections_file,
+                                   superflat_frames(science_pkl_pairs, config.get('arcdict')),
+                                   config)
+    except Exception as exc:                                      # never fatal
+        if is_disk_full(exc):
+            raise
+        logger.warning(f"Night-sky superflat failed ({exc}); the fibre flat keeps the twilight "
+                       f"levels", exc_info=True)
+        try:
+            finalise_corrections(corrections_file, None, 'none',
+                                 reason=f"superflat failed: {exc}")
+        except Exception as exc2:                                 # noqa: BLE001
+            if is_disk_full(exc2):
+                raise
+            logger.warning(f"Could not stamp the fibre flat after the superflat failure: {exc2}")
+        return f"Night-sky superflat failed: {exc}"
+    if info['source'] == 'run':
+        msg = (f"Night-sky superflat built from {info['n_frames']} frames in {info['n_fields']} "
+               f"fields -> {os.path.basename(info['scale_file'])}")
+    else:
+        msg = f"Night-sky superflat: none ({info['reason']}); twilight fibre levels kept"
+    print(msg)
+    logger.info(msg)
+    return msg
 
 
 def apply_twilight_throughput(extraction_dict, twilight_tp):
@@ -2194,6 +2274,15 @@ def stale_products(extraction_path, flat_field_dir, arc_dir=None):
                    f"{FFVER_CHANGES.get(corr_ffver + 1, 'older fibre flat')}")
         if why:
             stale.append((corr, why))
+    # The night-sky superflat is measured from science extractions (recipe 'science').
+    scale = os.path.join(flat_field_dir, SUPERFLAT_SCALE_FILE)
+    if os.path.exists(scale):
+        header = fits.getheader(scale, 0)
+        why = recipe_problem(header, 'science')
+        if not why and int(header.get('FFVER', 0)) != FFVER:
+            why = f"superflat for FFVER {header.get('FFVER')}, now {FFVER}"
+        if why:
+            stale.append((scale, why))
     for path in sorted(glob.glob(os.path.join(extraction_path, '*_RSS_*.fits'))):
         try:
             stage = rss_stage(path)
@@ -2229,6 +2318,9 @@ def recipe_matrix(output_dir, extraction_path, flat_field_dir):
     if os.path.exists(corr):
         header = fits.getheader(corr, 0)
         add(corr, 'lamp_flat' if header.get('METHOD') == 'lamp_only' else 'twilight', header)
+    scale = os.path.join(flat_field_dir, SUPERFLAT_SCALE_FILE)
+    if os.path.exists(scale):
+        add(scale, 'science', fits.getheader(scale, 0))
     for path in sorted(glob.glob(os.path.join(flat_field_dir, 'twilight', '*_twilight.pkl'))):
         add(path, 'twilight', read_recipe_sidecar(path))
     for path in sorted(glob.glob(os.path.join(output_dir, 'arcs', '*_extract.pkl'))):
@@ -4075,6 +4167,15 @@ def main(config_path):
                       "falling back to 'quantile'")
                 sky_selection_method = 'stratified'
 
+        # ── Night-sky superflat ──
+        # Every science frame is extracted by now and none has its base RSS yet, so the
+        # superflat goes into the fibre flat here: the base sky model (skyModel_1d,
+        # fibre_flat=) and the fibre-flat stage both read the same C_i * s_i.
+        if config.get('apply_fibre_flat', True) and fibre_flat_corrections_file:
+            superflat_stage(config, fibre_flat_corrections_file, science_pkl_pairs,
+                            n_done=sum(_has_rss_product(extraction_path, _science_stem(f))
+                                       for f in original_science_files) if resume else 0)
+
         reporter.phase("🌌", "Wavelength & sky subtraction")
         # Per-fibre throughput from the twilights (default on; twilight_throughput = false
         # keeps the arc-carried lamp values). Computed once for all frames.
@@ -4372,6 +4473,17 @@ def main(config_path):
                 else:
                     corrections_file = build_fibre_flat_corrections(
                         config, flat_field_dir, twilight_pkls)
+                    # The superflat is built before the sky loop from the early flat; without
+                    # one (sky_vector_throughput = false) the levels stay the twilight's.
+                    if corrections_file:
+                        try:
+                            finalise_corrections(
+                                corrections_file, None, 'none',
+                                reason='no early fibre flat (sky_vector_throughput = false)')
+                        except Exception as _sf_exc:
+                            if is_disk_full(_sf_exc):
+                                raise
+                            logger.warning(f"Could not stamp the superflat state: {_sf_exc}")
 
                 # Apply to the pending RSS files (resume-filtered above).
                 _ff_stats = {}

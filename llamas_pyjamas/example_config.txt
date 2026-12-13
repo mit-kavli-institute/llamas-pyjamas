@@ -151,6 +151,16 @@ twilight_flat =  /Users/slh/Library/CloudStorage/Box-Box/slhughes/Llamas_Commiss
 #   lamp      the LDLS lamp smooth models (the behaviour before FFVER 3).
 # fibre_flat_shape = twilight
 
+# Night-sky superflat (FFVER 4, Flat/superFlat.py): each fibre's level in the fibre flat is
+# rescaled by s_i, measured in the night sky of this run's own science frames (objects masked;
+# a fibre's excess that is the same in every field is flat structure and is kept). Built when
+# at least 3 frames of >= superflat_min_exptime lie in at least 2 fields (pointings > 10" apart);
+# otherwise the twilight levels are kept (s_i = 1, SFLAT = none, a warning in the report).
+#   auto  (default) build it when the run allows
+#   off   twilight levels only (e.g. extended sources filling the IFU in every field)
+# superflat = auto
+# superflat_min_exptime = 900
+
 
 #science files to reduce
 science_files = /Users/slh/Library/CloudStorage/Box-Box/slhughes/testing_files/LLAMAS_2025-05-23T00_51_25.019_mef.fits
