@@ -104,6 +104,12 @@ throughput and twilight colour agree night to night to about 1%; the lamp colour
 
 ### Night-sky superflat (FFVER 4)
 
+`T_i` is each fibre's twilight integral over the central 80% of its range, relative to the
+channel's median of bench-side medians. It is used as measured: FFVER 4 dropped the 2-D gradient
+fit and the lamp bench-side offsets (`fibre_flat_poly_order` is now ignored). Those left ±15%
+bench-side steps on oct26 night 2; the plain twilight is about 4x flatter on the night sky. A
+bench side with no twilight still takes its lamp offset (`LAMPONLY`).
+
 The twilight gives each fibre's colour `W_i` well, but its level `T_i` is off by a few percent:
 steps between bench sides, a left-right tilt, and slit-end fibres such as 4A 291-299.
 `Flat/superFlat.py` measures a per-fibre scale `s_i` from the night sky of the run's own science

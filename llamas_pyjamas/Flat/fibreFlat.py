@@ -70,12 +70,16 @@ TWILIGHT_UNCONFIRMED_MAX = 0.2
 # 3 (2026-12-05): the colour shape W_i comes from the twilight (fibre_flat_shape = twilight),
 # not the lamp. A sensfunc must come from a standard at the same FFVER.
 # 4 (2026-12-12): each fibre's level is scaled by the night-sky superflat s_i (Flat/superFlat.py,
-# SFLAT/SFLATN/SFLATNF cards); s_i = 1 (SFLAT = none) when the run cannot build one.
+# SFLAT/SFLATN/SFLATNF cards); s_i = 1 (SFLAT = none) when the run cannot build one. The twilight
+# T_i is the twilight integral itself: the 2-D gradient fit and the lamp bench-side offsets are
+# gone (validated on oct26 night 2: they left +-15% bench-side steps; the plain twilight is ~4x
+# flatter on the night sky). The lamp offsets survive only for a bench side with no twilight.
 FFVER = 4
 FFVER_CHANGES = {
     2: "the fibre throughput was divided out twice",
     3: "the fibre colour shape W_i came from the lamp flat, not the twilight",
-    4: "the fibre levels came from the twilight alone (no night-sky superflat)",
+    4: "the fibre levels came from a twilight fitted with a gradient and re-scaled by lamp "
+       "bench-side offsets, with no night-sky superflat",
 }
 # Night-sky superflat cards carried from the corrections file to the _FF products.
 SFLAT_CARDS = ('SFLAT', 'SFLATN', 'SFLATNF', 'SFLATWHY')
@@ -1412,7 +1416,10 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
     """Compute fibre-to-fibre flat: twilight throughput T_i x colour shape W_i.
 
     For each benchside:
-    1. Integrate twilight flux per fibre to get spatial throughput ``T_i``.
+    1. Integrate twilight flux per fibre to get spatial throughput ``T_i``, normalised by the
+       channel's median of benchside medians. The twilight is used as it is: no gradient fit
+       across the IFU and no lamp bench-side offsets (FFVER 4; the night-sky superflat refines
+       the levels afterwards). A benchside with no twilight takes its lamp-derived offset.
     2. Compute the colour shape ``W_i(λ)``, normalised to mean 1.0:
        ``shape='twilight'`` (default): from the twilight itself (:func:`_twilight_shapes`),
        per fibre falling back to the lamp where the twilight is too thin;
@@ -1430,6 +1437,9 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
     integration_range : dict, optional
         Per-channel wavelength ranges for T_i integration:
         ``{'red': (w_min, w_max), ...}``.  Defaults to central 80%.
+    poly_order : ignored
+        Kept so old configs (``fibre_flat_poly_order``) still run; the gradient fit it set
+        was removed in FFVER 4. A value other than None is reported once.
 
     Returns
     -------
@@ -1439,14 +1449,17 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
     if shape not in FIBRE_FLAT_SHAPES:
         raise ValueError(f"fibre_flat_shape must be one of {FIBRE_FLAT_SHAPES}, not {shape!r}")
     logger.info(f"Computing fibre flat: twilight T_i, {shape} colour shape W_i")
+    if poly_order is not None:
+        logger.warning(f"fibre_flat_poly_order = {poly_order!r} is ignored: the twilight gradient "
+                       f"fit was removed in FFVER 4 (the night-sky superflat sets the levels)")
 
     models = _load_smooth_models(smooth_models_file)
     shape_used = {}          # {ext_name: (n twilight-shape fibres, n fibres)}
     twi_extractions = twilight_extractions['extractions']
     twi_metadata = twilight_extractions['metadata']
 
-    # Pre-compute lamp-derived inter-bench offsets.  These are used as fallback
-    # T_i values for benchsides that have no usable twilight data.
+    # Lamp-derived inter-bench offsets: ONLY the fallback T_i for a benchside with no usable
+    # twilight. Twilight benchsides keep their own twilight level (FFVER 4).
     lamp_offsets = _compute_lamp_benchside_offsets(models)
     lamp_only_benchsides = set()  # ext_names with no twilight → use lamp offset
 
@@ -1462,8 +1475,7 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
         channel_groups.setdefault(data['channel'], []).append(ext_name)
 
     # ══════════════════════════════════════════════════════════════════
-    # Pass 1: Gather raw twilight integrals across ALL benchsides
-    #         per channel, then remove the spatial gradient.
+    # Pass 1: Gather raw twilight integrals across ALL benchsides per channel.
     # ══════════════════════════════════════════════════════════════════
     channel_integrals = {}  # {channel: {(benchside_str, fid): integral}}
 
@@ -1527,21 +1539,13 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
                     f"{sum(1 for en in ext_names if twi_lookup.get(en) is not None)} "
                     f"benchsides")
 
-    # ── Pass 1.5: Remove twilight spatial gradient for ALL channels ──
-    gradient_diagnostics = {}   # {channel: diagnostics_dict}
-    all_unmapped_keys = set()   # (benchside_str, fid) keys interpolated from benchside peers
-    for channel, integrals in channel_integrals.items():
-        if len(integrals) > 0:
-            corrected, diag, channel_unmapped = _remove_twilight_gradient(
-                integrals, channel, poly_order=poly_order)
-            channel_integrals[channel] = corrected
-            all_unmapped_keys.update(channel_unmapped)
-            if diag is not None:
-                gradient_diagnostics[channel] = diag
+    # No gradient fit (FFVER 4): the integrals are used as measured. Nothing is interpolated
+    # from neighbours, so no fibre gets MASK_UNMAPPED_FIBRE_INTERP here.
+    all_unmapped_keys = set()
 
     # ══════════════════════════════════════════════════════════════════
-    # Pass 2: Compute W_i (per benchside) and T_i (from gradient-
-    #         corrected integrals, normalised per channel), then combine.
+    # Pass 2: Compute W_i (per benchside) and T_i (twilight integrals,
+    #         normalised per channel), then combine.
     # ══════════════════════════════════════════════════════════════════
     corrections = {}
     channel_refs = {}
@@ -1611,7 +1615,7 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
             logger.info(f"  {ext_name}: no twilight; lamp colour shape W_i")
         shape_used[ext_name] = (n_twi_shape, len(fiber_ids))
 
-        # ── Compute T_i from gradient-corrected integrals ──
+        # ── Compute T_i from the twilight integrals ──
         benchside_str = f"{bench}{side}"
         channel_ints = channel_integrals.get(channel, {})
         this_bs_integrals = {fid: v for (bs, fid), v in channel_ints.items()
@@ -1627,18 +1631,14 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
         all_channel_values = _bs_med_values  # kept for legacy length-check below
 
         if len(this_bs_integrals) > 0 and len(all_channel_values) > 0:
-            # Corrected integrals are at the per-bench-normalised scale
-            # (all benchsides equalised to channel_ref by _remove_twilight_gradient).
-            # Multiply by the lamp-derived inter-benchside offset to restore the
-            # correct absolute throughput scale for this benchside.
-            lamp_offset = lamp_offsets.get(ext_name, 1.0)
+            # The twilight integral relative to the channel's median of benchside medians:
+            # the twilight carries the real benchside levels itself (FFVER 4).
             median_integral = np.median(all_channel_values)
             if median_integral > 0:
-                t_i = {fid: val / median_integral * lamp_offset
-                       for fid, val in this_bs_integrals.items()}
+                t_i = {fid: val / median_integral for fid, val in this_bs_integrals.items()}
             else:
-                t_i = {fid: lamp_offset for fid in this_bs_integrals}
-            logger.info(f"  {ext_name}: T_i (lamp_offset={lamp_offset:.4f}) range "
+                t_i = {fid: 1.0 for fid in this_bs_integrals}
+            logger.info(f"  {ext_name}: T_i range "
                         f"[{min(t_i.values()):.3f}, {max(t_i.values()):.3f}] "
                         f"from {len(t_i)} fibres")
         else:
@@ -1659,7 +1659,7 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
         fibre_flags = np.zeros(len(fiber_ids), dtype=np.int16)
         # Fibres without their own twilight integral (too little valid data) take the
         # benchside median T_i and are flagged, rather than a silent T_i = 1.0, which is
-        # off by the benchside's lamp offset.
+        # off by the benchside's own level.
         ti_fallback = float(np.median(list(t_i.values()))) if t_i else 1.0
         n_fallback = 0
         for fid in fiber_ids:
@@ -1748,12 +1748,6 @@ def compute_fibre_flat_twilight(twilight_extractions, smooth_models_file,
                 f"{np.max(all_ti_values):>8.4f}")
 
     _cross_bench_diagnostic(channel_refs)
-
-    # ── Save gradient model and diagnostic plot ──
-    if gradient_diagnostics:
-        _save_gradient_model(gradient_diagnostics, output_dir)
-        _plot_fibre_flat_diagnostic(gradient_diagnostics, t_i_all, models,
-                                    channel_groups, output_dir)
 
     # Record which benchsides fell back to the lamp-derived T_i (e.g. a colour
     # with no twilight flat), so the products document per-benchside provenance.
