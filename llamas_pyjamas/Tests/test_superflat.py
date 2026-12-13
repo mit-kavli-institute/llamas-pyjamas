@@ -255,6 +255,51 @@ def test_fields_are_grouped_by_pointing():
     assert sf.group_fields([p0, near, far, None, p0]) == [0, 0, 1, 2, 0]
 
 
+def _rss_and_flat(tmp_path):
+    """Base green RSS (1A, 1B x 30 fibres) and its twilight corrections, CHANNEL-labelled."""
+    from llamas_pyjamas.Tests.test_fibre_flat_fixes import _corrections, _rss_divided_by
+    tp = np.random.default_rng(3).uniform(0.8, 1.2, 60)
+    base, sky_ = _rss_divided_by(tmp_path, tp, tp)
+    corr = _corrections(tmp_path, tp)
+    with fits.open(corr, mode='update') as h:
+        for e in h[1:]:
+            _, bench, side = e.header['EXTNAME'].split('_')
+            e.header['CHANNEL'], e.header['BENCH'], e.header['SIDE'] = 'green', bench, side
+    return base, sky_, corr
+
+
+def test_ff_product_carries_the_superflat_and_divides_by_it(tmp_path):
+    from llamas_pyjamas.Flat.fibreFlat import apply_fibre_flat_to_rss, assess_fibre_flat
+    base, sky_, corr = _rss_and_flat(tmp_path)
+    keys, _ = sf.load_corrections(corr)
+    tables = sf.unit_tables(keys)
+    s = 1 + 0.05 * np.sin(np.arange(60))
+    tables['green']['SCALE'] = s
+    sf.finalise_corrections(corr, tables, 'run', frames=['a', 'b', 'c'], fields=[0, 0, 1])
+    out = apply_fibre_flat_to_rss(base, corr, str(tmp_path / 'x_RSS_green_FF.fits'))
+    with fits.open(out) as h:
+        assert h[0].header['SFLAT'] == 'run' and h[0].header['SFLATN'] == 3
+        assert h[0].header['SFLATNF'] == 2 and h[0].header['FFVER'] == FFVER
+        np.testing.assert_allclose(h['SKYSUB'].data, np.tile(sky_, (60, 1)) / s[:, None],
+                                   rtol=1e-5)
+    lines, warns, report = assess_fibre_flat(corr, [out])
+    assert any('superflat from 3 frames in 2 fields' in ln for ln in lines)
+    assert not any('superflat' in w for w in warns) and 'superflat 3 frames/2 fields' in report
+
+
+def test_missing_superflat_is_a_warning_in_the_report(tmp_path):
+    from llamas_pyjamas.Flat.fibreFlat import apply_fibre_flat_to_rss, assess_fibre_flat
+    base, _, corr = _rss_and_flat(tmp_path)
+    sf.finalise_corrections(corr, None, 'none', reason='1 frame(s) >= 900 s in 1 field(s)')
+    out = apply_fibre_flat_to_rss(base, corr, str(tmp_path / 'x_RSS_green_FF.fits'))
+    assert fits.getheader(out)['SFLAT'] == 'none'
+    _, warns, report = assess_fibre_flat(corr, [out])
+    assert any('No night-sky superflat (1 frame' in w for w in warns) and 'no superflat' in report
+    sf.finalise_corrections(corr, None, 'none', reason='superflat = off')
+    _, warns, report = assess_fibre_flat(corr, [out])
+    assert not any('superflat' in w for w in warns) and 'no superflat (off)' in report
+
+
 def test_bad_settings_are_refused():
     with pytest.raises(ValueError):
         sf.superflat_settings({'superflat': 'sometimes'})

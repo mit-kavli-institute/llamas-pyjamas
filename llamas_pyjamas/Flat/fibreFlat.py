@@ -69,11 +69,16 @@ TWILIGHT_UNCONFIRMED_MAX = 0.2
 # RSS throughput, which applied the fibre throughput twice.
 # 3 (2026-12-05): the colour shape W_i comes from the twilight (fibre_flat_shape = twilight),
 # not the lamp. A sensfunc must come from a standard at the same FFVER.
-FFVER = 3
+# 4 (2026-12-12): each fibre's level is scaled by the night-sky superflat s_i (Flat/superFlat.py,
+# SFLAT/SFLATN/SFLATNF cards); s_i = 1 (SFLAT = none) when the run cannot build one.
+FFVER = 4
 FFVER_CHANGES = {
     2: "the fibre throughput was divided out twice",
     3: "the fibre colour shape W_i came from the lamp flat, not the twilight",
+    4: "the fibre levels came from the twilight alone (no night-sky superflat)",
 }
+# Night-sky superflat cards carried from the corrections file to the _FF products.
+SFLAT_CARDS = ('SFLAT', 'SFLATN', 'SFLATNF', 'SFLATWHY')
 
 # Twilight colour shape W_i (fibre_flat_shape = twilight). Each twilight fibre is divided by
 # the benchside median twilight (which removes the solar and telluric spectrum) and smoothed
@@ -1837,6 +1842,8 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
     with fits.open(corrections_file) as corr_hdul:
         corr_method = corr_hdul[0].header.get('METHOD', 'unknown')
         corr_wshape = str(corr_hdul[0].header.get('WSHAPE', 'lamp'))
+        sflat_cards = {k: (corr_hdul[0].header[k], corr_hdul[0].header.comments[k])
+                       for k in SFLAT_CARDS if k in corr_hdul[0].header}
         if corr_hdul[0].header.get('FIBIDS') != 'physical':
             raise CalibrationRecipeError(
                 f"{os.path.basename(corrections_file)} labels fibres by extraction row, not "
@@ -2023,8 +2030,12 @@ def apply_fibre_flat_to_rss(rss_file, corrections_file, output_file=None, stats=
                                       'Fibre flat corrections file')
         primary.header['FFMETHD'] = (corr_method, 'Fibre flat method')
         primary.header['RSSSTAGE'] = ('ff', 'RSS processing stage (see rss_stage)')
-        primary.header['FFVER'] = (FFVER, 'Fibre-flat version (3: twilight colour shape)')
+        primary.header['FFVER'] = (FFVER, 'Fibre-flat version (4: night-sky superflat)')
         primary.header['FFWSHAPE'] = (corr_wshape, 'fibre colour shape W_i source')
+        for key in SFLAT_CARDS:
+            primary.header.remove(key, ignore_missing=True)
+        for key, card in sflat_cards.items():
+            primary.header[key] = card
         primary.header['HISTORY'] = (f'Fibre flat applied: {n_applied} fibres '
                                      f'corrected ({corr_method})')
         primary.header['FFNSKIP'] = (n_skipped, 'fibres without a fibre-flat correction')
@@ -2145,6 +2156,7 @@ def assess_fibre_flat(corrections_file, ff_files, skipped=None):
     lamp_only = []
     with fits.open(corrections_file) as hdul:
         method = str(hdul[0].header.get('METHOD', 'unknown'))
+        sflat = {k: hdul[0].header[k] for k in SFLAT_CARDS if k in hdul[0].header}
         for ext in hdul[1:]:
             name = ext.header.get('EXTNAME', '')
             if name.endswith('_REF') or 'CHANNEL' not in ext.header:
@@ -2214,9 +2226,26 @@ def assess_fibre_flat(corrections_file, ff_files, skipped=None):
     if faint - set(resid):
         lines.append(f"— : sky too faint to measure (noise on a fibre's level ≥ "
                      f"{FF_RESIDUAL_MAX_NOISE_PCT:.1f}%)")
+    sflat_source = str(sflat.get('SFLAT', '')).strip()
+    if sflat_source == 'run':
+        steps = {c: [float(h['SFBENCH']) for k, h in ti.items() if k[0] == c and 'SFBENCH' in h]
+                 for c in colours}
+        rms = {c: [float(h['SFRMS']) for k, h in ti.items() if k[0] == c and 'SFRMS' in h]
+               for c in colours}
+        lines.append(f"Night-sky superflat from {sflat.get('SFLATN')} frames in "
+                     f"{sflat.get('SFLATNF')} fields: bench-side levels "
+                     + ', '.join(f"{c} {min(v):.3f}–{max(v):.3f}" for c, v in steps.items() if v)
+                     + "; within-bench scatter "
+                     + ', '.join(f"{c} ≤{max(v):.1f}%" for c, v in rms.items() if v))
+    elif sflat_source == 'none':
+        lines.append(f"Night-sky superflat: none (twilight levels only): "
+                     f"{sflat.get('SFLATWHY', '')}")
 
     # ── Checks ──
     warnings = []
+    if sflat_source == 'none' and str(sflat.get('SFLATWHY', '')) != 'superflat = off':
+        warnings.append(f"No night-sky superflat ({sflat.get('SFLATWHY', 'no reason recorded')}):"
+                        f" fibre levels from the twilight alone, bench-side steps of a few % remain")
     if lamp_only:
         if method == 'lamp_only' or len(lamp_only) == len(ti):
             warnings.append("Lamp-only fibre flat (no twilight): the lamp's illumination "
@@ -2298,6 +2327,11 @@ def assess_fibre_flat(corrections_file, ff_files, skipped=None):
             report += f" · over {FF_RESIDUAL_CEILING_PCT:g}% on {len(over)}/{len(resid)} ⚠️"
     else:
         report = f"{label} · sky too faint to measure the residual"
+    if sflat_source == 'run':
+        report += f" · superflat {sflat.get('SFLATN')} frames/{sflat.get('SFLATNF')} fields"
+    elif sflat_source == 'none':
+        report += " · no superflat" + (" ⚠️" if str(sflat.get('SFLATWHY', '')) != 'superflat = off'
+                                       else " (off)")
     if unflat or any(n_skip_per_file):
         report += f" · {len(unflat) or max(n_skip_per_file)} fibres not flat-fielded"
     return lines, warnings, report
