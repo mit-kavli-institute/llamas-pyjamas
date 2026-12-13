@@ -102,6 +102,69 @@ fibre's moonlit-sky colour before the flat. Against it the twilight matched to 0
 lamp to 1.9–5.2% (blue, green and red, both nights where the sky was bright enough). Per-fibre
 throughput and twilight colour agree night to night to about 1%; the lamp colour moved 3–8.5%.
 
+### Night-sky superflat (FFVER 4)
+
+The twilight gives each fibre's colour `W_i` well, but its level `T_i` is off by a few percent:
+steps between bench sides, a left-right tilt, and slit-end fibres such as 4A 291-299.
+`Flat/superFlat.py` measures a per-fibre scale `s_i` from the night sky of the run's own science
+frames, and the flat becomes `C_i * s_i`. `s_i = 1` is the twilight flat exactly.
+
+The measurement, per channel:
+1. **Levels.** Each fibre's raw counts are divided by its twilight `C_i`. The level is then
+   measured in the channel's clean window (`CLEAN_WINDOWS`: blue 3840-4630 Å, green
+   5550-6160 Å, red 7150-9600 Å). Sky lines are masked by wavelength: the channel's median sky
+   on a 0.25 Å grid, more than 15% above an 801-point running median, grown by ±3 Å. Masking
+   by detector column instead would leave row streaks. The level is the median of what remains.
+2. **Normalising.** Each frame's levels are divided by their median.
+3. **Object seeds.** Each frame's levels are divided by their bench side's median. A fibre more
+   than 3 robust sigma above 1 is a seed.
+4. **Cross-field test.** Frames are grouped into fields by header pointing. Frames more than
+   10″ apart are different fields. A seed whose median excess agrees between all fields within
+   5%, in every channel that measures it, is flat structure, not an object, and is released.
+   A released fibre is never masked, not even as a neighbour.
+5. **Mask.** The unreleased seeds, grown by 1.5 fibre spacings on the IFU.
+6. **Scale.** `s_i` is the median over frames of the unmasked levels. A fibre with fewer than
+   min(3, frames - 1) unmasked frames (at least 1) takes its bench side's median. `s` is
+   normalised to median 1 per channel, so the channel's sensitivity does not move.
+
+**When it is built.** It is built from the run only when at least 3 frames of at least
+`superflat_min_exptime` (default 900 s) lie in at least 2 fields. Otherwise the twilight levels
+are kept (`s_i = 1`, `SFLAT = 'none'`), with a warning in the run report. The superflat is never
+carried from one run to another. `superflat = off` also keeps the twilight levels, without the
+warning; use it for extended sources that fill the IFU in every field.
+
+**In `reduce.py`.** `superflat_stage` runs once every science frame is extracted, and before any
+base RSS is written. Each eligible frame is wavelength-calibrated in memory
+(`correct_wavelengths`), measured, and dropped. The base sky model (`skyModel_1d(fibre_flat=)`)
+and the fibre-flat stage then both read `C_i * s_i`.
+- The stage is never fatal: a failure leaves `s_i = 1` and records why in `SFLATWHY`.
+- On a resumed run, a superflat already in the flat is reused. If base RSS exist but the flat
+  holds no superflat, none is added: the stage tells the user to re-run with `clobber = true`.
+- A flat built only at the fibre-flat stage (`sky_vector_throughput = false`) gets
+  `SFLAT = 'none'`.
+
+**Products** (in the flat directory):
+- `superflat_scale.fits` has one table per channel, with columns `BENCHSIDE`, `FIBER_ID`,
+  `SCALE`, `SCALE_BENCH`, `SCALE_FIBRE`, `NOISE`, `NFRAMES`, `RELEASED` and `FILLED`.
+  - `SCALE = SCALE_BENCH * SCALE_FIBRE`: the bench-side median and the part within the bench
+    side are kept separate. A per-frame bench-side level could then be added later without
+    changing the fibre part.
+  - The header records the frames, their fields, the field pointings, the constants, `FFVER`
+    and the `science` recipe stamp.
+- `fibre_flat_corrections.fits` holds `C_i * s_i`.
+- `fibre_flat_corrections_twilight.fits` is the twilight-only flat. The superflat is always
+  rebuilt from this copy, so applying the stage twice gives the same file.
+
+**Known limits.**
+- Everything that scales with the sky is treated as throughput. Additive light that varies
+  between fields is not removed: blue bench-side stripes of 2-3%, and the green 2B red end.
+- A frame contributes to its own flat, so continuum sources below the 3-sigma cut are slightly
+  suppressed, by roughly 1/N for N frames.
+- With only two fields, a faint source wing that happens to agree between them can be released.
+- The slit-end fibres vary by 3-4% during a night, and no single flat does better.
+- Some bench-side levels jump between states from frame to frame: green 2B by 6-10%, green 1A by
+  4-7% in a few frames, blue by ±2%. A single superflat averages over these states.
+
 ### Provenance of the flat products
 
 `pixel_maps.fits`, `flat_smooth_models.fits` and `unillum_mask.fits` carry the following in
@@ -183,9 +246,12 @@ The checks, from categorical to per-fibre:
 | primary header of each `_FF` RSS | `FFSB<bs>`, `FFST<bs>`, `FFSA<bs>` | sky scatter within benchside `<bs>`: raw, with the RSS throughput only, and after the flat, % |
 | | `FFSN<bs>` | noise on one fibre's sky level, % |
 | | `FFNSKIP` | fibres without a correction |
-| | `FFVER` | fibre-flat version; 2 = divides by `C_i / THRUPUT`; 3 = twilight colour shape |
+| | `FFVER` | fibre-flat version; 2 = divides by `C_i / THRUPUT`; 3 = twilight colour shape; 4 = night-sky superflat |
+| | `SFLAT`, `SFLATN`, `SFLATNF`, `SFLATWHY` | superflat source (`run` or `none`); frames and fields it was built from; why there is none |
 | | `FFWSHAPE` | colour shape the flat used: `twilight`, `lamp` or `mixed` |
 | primary header of `fibre_flat_corrections.fits` | `FFSHAPE`, `WSHAPE`, `NWLAMP`, `FFVER` | requested and used colour-shape source; fibres on the lamp shape; version |
 | each benchside extension of `fibre_flat_corrections.fits` | `WSHAPE`, `NWLAMP` | the same, per camera |
+| primary header of `fibre_flat_corrections.fits` | `SFLAT`, `SFLATN`, `SFLATNF`, `SFLATWHY`, `SFLATFIL` | as on the `_FF` products; the scale file |
+| each benchside extension of `fibre_flat_corrections.fits` | `SFBENCH`, `SFRMS` | median superflat scale; robust scatter of `s_i` about it, % |
 | FIBERMAP of each RSS | `THRUPUT` | the throughput the row was divided by when the RSS was written |
 | primary header of each RSS | `TPSRC` | where `THRUPUT` came from: a twilight extraction, or `arc` |
