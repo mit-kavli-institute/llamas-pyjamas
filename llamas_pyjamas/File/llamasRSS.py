@@ -13,6 +13,11 @@ from llamas_pyjamas.Utils.wcsLlamas import FIBRE_AREA_ARCSEC2
 
 logger = logging.getLogger(__name__)
 
+# Unit of the instrumental RSS planes (SKYSUB, ERROR, COUNTS, SKY, NOFLAT, and the planes derived
+# from them): extracted detector counts per native pixel for the whole exposure, divided by the
+# relative fibre throughput / fibre flat. They are NOT flux-calibrated (that plane is FLAM).
+RSS_BUNIT = 'adu'
+
 
 def _fibre_sky_table(fiber_ids, benchsides, primary_hdr):
     """Plate-solved per-fibre sky coords from the (rough header) WCS.
@@ -1203,11 +1208,11 @@ class RSSgeneration:
                     self.logger.error(f"Could not determine wavelength range: {str(e)}")
                 
                 # Extension 1 - SKYSUB: sky-subtracted instrumental spectrum [NFIBER x NWAVE]
-                # (= COUNTS - SKY when a sky model is present). Units are instrumental, not
-                # physical flux, despite the BUNIT label; the flux-calibrated plane is FLAM.
+                # (= COUNTS - SKY when a sky model is present). Units are instrumental
+                # (RSS_BUNIT), not physical flux; the flux-calibrated plane is FLAM.
                 flux_hdu = fits.ImageHDU(flux_stack, header=common_header)
                 flux_hdu.header['EXTNAME'] = 'SKYSUB'
-                flux_hdu.header['BUNIT'] = '10^(-17) erg/s/cm2/Ang/fiber'
+                flux_hdu.header['BUNIT'] = RSS_BUNIT
                 flux_hdu.header['SKYSUB'] = subtract_sky and has_sky
                 hdul.append(flux_hdu)
                 self.logger.info(f"Added SKYSUB extension with shape {flux_stack.shape}")
@@ -1217,7 +1222,7 @@ class RSSgeneration:
                 # downstream variance propagation.
                 error_hdu = fits.ImageHDU(error_stack, header=common_header)
                 error_hdu.header['EXTNAME'] = 'ERROR'
-                error_hdu.header['BUNIT'] = '10^(-17) erg/s/cm2/Ang/fiber'
+                error_hdu.header['BUNIT'] = RSS_BUNIT
                 hdul.append(error_hdu)
                 self.logger.info(f"Added ERROR extension with shape {error_stack.shape}")
 
@@ -1258,7 +1263,7 @@ class RSSgeneration:
                             noflat_stack = np.vstack([noflat_stack, pad])
                         noflat_hdu = fits.ImageHDU(noflat_stack, header=common_header)
                         noflat_hdu.header['EXTNAME'] = 'NOFLAT'
-                        noflat_hdu.header['BUNIT'] = '10^(-17) erg/s/cm2/Ang/fiber'
+                        noflat_hdu.header['BUNIT'] = RSS_BUNIT
                         noflat_hdu.header['SKYSUB'] = subtract_sky and has_sky
                         noflat_hdu.header['COMMENT'] = 'Sky-subtracted, throughput-corrected; NO 2D pixel flat applied'
                         hdul.append(noflat_hdu)
@@ -1267,7 +1272,7 @@ class RSSgeneration:
                 # Extension 3 - COUNTS: raw extracted counts before sky subtraction [NFIBER x NWAVE]
                 counts_hdu = fits.ImageHDU(counts_stack, header=common_header)
                 counts_hdu.header['EXTNAME'] = 'COUNTS'
-                counts_hdu.header['BUNIT'] = '10^(-17) erg/s/cm2/Ang/fiber'
+                counts_hdu.header['BUNIT'] = RSS_BUNIT
                 counts_hdu.header['COMMENT'] = 'Raw extracted counts prior to sky subtraction'
                 hdul.append(counts_hdu)
                 self.logger.info(f"Added COUNTS extension with shape {counts_hdu.data.shape}")
@@ -1275,7 +1280,7 @@ class RSSgeneration:
                 # Extension 3 - SKY: the sky model for each fiber [NFIBER x NWAVE]
                 sky_hdu = fits.ImageHDU(sky_stack, header=common_header)
                 sky_hdu.header['EXTNAME'] = 'SKY'
-                sky_hdu.header['BUNIT'] = '10^(-17) erg/s/cm2/Ang/fiber'
+                sky_hdu.header['BUNIT'] = RSS_BUNIT
                 sky_hdu.header['SKYSUB'] = subtract_sky
                 # Sky provenance — fibres whose sky came from a channel-global
                 # fallback (NSKYFALL) or that have no sky model at all (NSKYNONE).
