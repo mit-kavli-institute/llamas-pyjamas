@@ -36,6 +36,11 @@ AMP_CLIP = 0.6        # clip |alpha| (amplitude residual as a fraction of the li
 CORE_EXCLUDE = 0      # exclude ±this many peak pixels from the fit (0 = off; >0 under-determines
                      # alpha and does not fix the ringing)
 DERIV_RIDGE = 0.0     # optional ridge on the derivative (β,γ) columns (0 = plain lstsq)
+MIN_HALF = 8          # each line's fit window spans at least ±MIN_HALF px around its peak (~3 line
+                      # widths); overlapping windows are fit together. Without it a moderate line's
+                      # 7-8 px segment is fit with 5 terms, the fit absorbs the noise, and the applied
+                      # line terms alone (the continuum nuisance is dropped) leave a residual ~2x the
+                      # B-spline's. 0 = the old segment + PAD windows.
 
 
 def _cfg(config, key, default):
@@ -88,11 +93,56 @@ def oh_atlas_mask(wave_1d, pad=PAD, flux_frac=3e-4):
     return m
 
 
+def _fit_windows(lab, nlab, s_line, n, pad, min_half):
+    """Fit windows [lo, hi) for the labelled line segments: each segment padded by ``pad``, widened to
+    at least ±``min_half`` around its peak, and overlapping windows merged, in pixel order."""
+    win = []
+    for k in range(1, nlab + 1):
+        idx = np.where(lab == k)[0]
+        lo, hi = idx[0] - pad, idx[-1] + 1 + pad
+        if min_half > 0:
+            sk = s_line[idx]
+            pk = idx[int(np.nanargmax(sk))] if np.any(np.isfinite(sk)) else idx[idx.size // 2]
+            lo, hi = min(lo, pk - min_half), max(hi, pk + min_half + 1)
+        win.append([max(0, lo), min(n, hi)])
+    win.sort()
+    merged = []
+    for lo, hi in win:
+        if merged and min_half > 0 and lo < merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return merged
+
+
+def model_variance(counts_1d, err_1d, sky_1d):
+    """Per-pixel variance for the refine weights, evaluated at the sky MODEL, not the data.
+
+    The extraction error is var = a*max(counts, 0) + b (shot noise + read/dark terms) up to per-column
+    aperture factors; fit (a, b) to this fibre's err^2 vs counts and evaluate at max(sky, 0), so the
+    weights do not follow the data's own noise. Returns None when the fibre has no usable errors."""
+    c = np.asarray(counts_1d, float); e = np.asarray(err_1d, float); s = np.asarray(sky_1d, float)
+    g = np.isfinite(c) & np.isfinite(e) & (e > 0) & np.isfinite(s)
+    if g.sum() < 20:
+        return None
+    x = np.clip(c[g], 0.0, None)
+    A = np.column_stack([x, np.ones_like(x)])
+    try:
+        (a, b), *_ = np.linalg.lstsq(A, e[g] ** 2, rcond=None)
+    except np.linalg.LinAlgError:
+        return None
+    if not (np.isfinite(a) and np.isfinite(b)):
+        return None
+    a = max(float(a), 0.0)
+    b = max(float(b), 1e-6 * float(np.nanmedian(e[g] ** 2)))
+    return a * np.clip(s, 0.0, None) + b
+
+
 def refine_fibre(counts_1d, sky_1d, *, cont_win=CONT_WIN, sigdetect=SIGDETECT, pad=PAD,
                  amp_floor=AMP_FLOOR, amp_clip=AMP_CLIP, deriv=True,
                  xshift_1d=None, tprof=None, offgrid=None, tmpl_clip=(-1.0, 3.0),
                  core_exclude=CORE_EXCLUDE, deriv_ridge=DERIV_RIDGE, include_width=True,
-                 line_mask=None):
+                 line_mask=None, min_half=MIN_HALF, var_1d=None):
     """Per-line OH residual correction for one fibre (native pixels / xshift domain).
 
     Detects OH lines in the base ``sky`` template (or uses an externally supplied ``line_mask`` of
@@ -104,11 +154,23 @@ def refine_fibre(counts_1d, sky_1d, *, cont_win=CONT_WIN, sigdetect=SIGDETECT, p
     and ``xshift_1d`` are given, a ``delta * amp * T(xshift-line_centre)`` term REPLACES the width
     ``gamma*S''`` term (the empirical template subsumes it) with a per-line fitted, clipped amplitude
     ``delta``. Returns a (n_pix,) additive correction to ADD to the sky model (line-localised).
+
+    Each line's fit window spans at least ±``min_half`` px around its peak (windows that overlap are
+    merged and fit together; the template is centred on the merged window's brightest peak). With
+    ``var_1d`` (per-pixel variance, any per-fibre scale) both fits are inverse-variance weighted, so
+    the high-variance line core does not set the coefficients for the wings; pixels with a
+    non-finite or non-positive variance are left out of the fit.
     """
     c = np.asarray(counts_1d, float); s = np.asarray(sky_1d, float)
     n = s.size
     corr = np.zeros(n)
     fin = np.isfinite(c) & np.isfinite(s)
+    if var_1d is not None:
+        var = np.asarray(var_1d, float)
+        fin &= np.isfinite(var) & (var > 0)
+        wt = np.where(fin, 1.0 / np.sqrt(np.where(fin, var, 1.0)), 0.0)
+    else:
+        wt = np.ones(n)
     if fin.sum() < 20:
         return corr
     use_T = tprof is not None and xshift_1d is not None and offgrid is not None
@@ -122,18 +184,17 @@ def refine_fibre(counts_1d, sky_1d, *, cont_win=CONT_WIN, sigdetect=SIGDETECT, p
         return corr
     lab, nlab = label(mask)
     resid = c - s                                             # base sky-subtracted residual
-    for k in range(1, nlab + 1):
-        idx = np.where(lab == k)[0]
-        lo = max(0, idx[0] - pad); hi = min(n, idx[-1] + 1 + pad)
+    for lo, hi in _fit_windows(lab, nlab, s_line, n, pad, min_half):
         seg = np.arange(lo, hi)
         sl = s_line[seg]
         amp = np.nanmax(sl)
         if not np.isfinite(amp) or amp < amp_floor:
             continue
         d = resid[seg]
-        good = np.isfinite(d) & np.isfinite(sl)
+        good = np.isfinite(d) & np.isfinite(sl) & fin[seg]
         if good.sum() < 5:
             continue
+        w = wt[seg]
         # Optionally exclude the ±core_exclude peak pixels from the FIT (not the correction), so the
         # high-freq terms (γ·S″, δ·T) cannot chase a bright line's sharp core.
         peak = int(np.nanargmax(sl))
@@ -155,7 +216,7 @@ def refine_fibre(counts_1d, sky_1d, *, cont_win=CONT_WIN, sigdetect=SIGDETECT, p
         xr = np.arange(seg.size, dtype=float); xr -= xr.mean()
         cols += [np.ones_like(sl), xr]                        # continuum nuisance: ABSORBED, NOT applied
         B = np.column_stack(cols)
-        A = B[fit_good]; y = d[fit_good]
+        A = B[fit_good] * w[fit_good, None]; y = d[fit_good] * w[fit_good]
         try:
             if deriv_ridge > 0 and gamma_col >= 0:
                 M = A.T @ A
@@ -176,9 +237,11 @@ def refine_fibre(counts_1d, sky_1d, *, cont_win=CONT_WIN, sigdetect=SIGDETECT, p
             t_col = amp * np.interp(xs[seg] - x0, offgrid, tprof, left=0.0, right=0.0)
             rA = d - cA
             gg = fit_good & np.isfinite(t_col)                # same excluded core
-            den = float(np.dot(t_col[gg], t_col[gg]))
+            w2 = w[gg] ** 2
+            den = float(np.sum(w2 * t_col[gg] ** 2))
             if den > 0:
-                delta = float(np.clip(np.dot(rA[gg], t_col[gg]) / den, tmpl_clip[0], tmpl_clip[1]))
+                delta = float(np.clip(np.sum(w2 * rA[gg] * t_col[gg]) / den,
+                                      tmpl_clip[0], tmpl_clip[1]))
                 corr[seg] += delta * t_col
     return corr
 
@@ -203,6 +266,8 @@ def refine_sky_lines_pkl(science, config, metadata=None, templates=None, offgrid
     core_excl = int(_cfg(config, "sky_line_core_exclude", CORE_EXCLUDE))
     deriv_ridge = float(_cfg(config, "sky_line_deriv_ridge", DERIV_RIDGE))
     skip_deriv = [str(c).lower() for c in _cfg(config, "sky_line_deriv_skip_colors", ["blue"])]
+    min_half = int(_cfg(config, "sky_line_min_half", MIN_HALF))
+    weighted = bool(_cfg(config, "sky_line_weighted", True))
     n_applied = 0
     for j, e in enumerate(science):
         sky = getattr(e, "sky", None)
@@ -219,22 +284,29 @@ def refine_sky_lines_pkl(science, config, metadata=None, templates=None, offgrid
         T = templates.get(color, {}).get(cam) if templates is not None else None
         xshift = np.asarray(e.xshift, float) if T is not None and hasattr(e, "xshift") else None
         nfib = sky.shape[0]
+        err = getattr(e, "errors", None)
+        if err is None:
+            err = getattr(e, "counts_err", None)
+        err = np.asarray(err, float) if (weighted and err is not None
+                                         and np.shape(err) == sky.shape) else None
         corr = np.zeros_like(sky)
         for fb in range(nfib):
             tprof = None
             if T is not None:
                 sb = min(T.shape[0] - 1, int((fb / max(1, nfib - 1)) * T.shape[0]))
                 tprof = T[sb]
+            var = model_variance(counts[fb], err[fb], sky[fb]) if err is not None else None
             corr[fb] = refine_fibre(counts[fb], sky[fb], cont_win=cont_win, sigdetect=sigdet,
                                     amp_clip=amp_clip, deriv=deriv, core_exclude=core_excl,
                                     deriv_ridge=deriv_ridge,
                                     xshift_1d=(xshift[fb] if xshift is not None else None),
-                                    tprof=tprof, offgrid=offgrid)
+                                    tprof=tprof, offgrid=offgrid, min_half=min_half, var_1d=var)
         e.sky = sky + corr
         e.sky_line_refine = corr
         n_applied += 1
-    logger.info("skyLineRefine: pkl-domain per-line OH refinement on %d/%d cameras (template=%s)",
-                n_applied, len(science), templates is not None)
+    logger.info("skyLineRefine: pkl-domain per-line OH refinement on %d/%d cameras (template=%s, "
+                "min window ±%d px, weighted=%s)",
+                n_applied, len(science), templates is not None, min_half, weighted)
     return science
 
 

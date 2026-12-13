@@ -97,6 +97,75 @@ def test_template_save_load_roundtrip(tmp_path=None):
     assert np.allclose(t2["1A"], tmpl["1A"], atol=1e-5)
 
 
+def _moderate_line_trials(min_half, weighted, n_trials=300, seed=3):
+    """Base sky exact; a moderate line (peak/continuum 3) with pure Poisson-like noise, detected over
+    only 2 px (as moderate lines are in the data, giving a 2 + 2*PAD = 8 px segment that the line
+    does not fall to zero within). Returns (rms of counts - sky, rms of counts - sky - corr) within
+    ±3 px of the line, in units of the noise."""
+    r = np.random.default_rng(seed)
+    x = np.arange(200, dtype=float)
+    sky = 150.0 + _gauss(x, 100, 1.5, 450.0)
+    var = sky + 120.0                                            # shot + read/dark
+    lm = np.zeros(x.size, bool); lm[100:102] = True
+    near = np.abs(x - 100) <= 3
+    b, a = [], []
+    for _ in range(n_trials):
+        counts = sky + r.normal(size=x.size) * np.sqrt(var)
+        corr = refine_fibre(counts, sky, min_half=min_half, var_1d=var if weighted else None,
+                            line_mask=lm)
+        b.append(((counts - sky) / np.sqrt(var))[near])
+        a.append(((counts - sky - corr) / np.sqrt(var))[near])
+    return np.sqrt(np.mean(np.square(b))), np.sqrt(np.mean(np.square(a)))
+
+
+def test_moderate_line_is_not_made_worse_than_the_bspline():
+    base, new = _moderate_line_trials(min_half=8, weighted=True)
+    assert new < 1.10 * base, (base, new)          # fitting 3 line terms costs a little noise, no more
+    base0, old = _moderate_line_trials(min_half=0, weighted=False)
+    assert old > 1.4 * base0, (base0, old)         # the old short-segment fit made it worse
+
+
+def test_fit_windows_minimum_width_and_merge():
+    from scipy.ndimage import label
+    from llamas_pyjamas.Sky.skyLineRefine import _fit_windows
+    n = 100
+    s_line = np.zeros(n); s_line[[20, 30, 70]] = [5.0, 4.0, 3.0]
+    mask = np.zeros(n, bool); mask[[19, 20, 21, 30, 70]] = True
+    lab, nlab = label(mask)
+    w = _fit_windows(lab, nlab, s_line, n, pad=1, min_half=8)
+    assert w == [[12, 39], [62, 79]]               # 20 and 30 overlap -> merged; 70 alone, ±8
+    w0 = _fit_windows(lab, nlab, s_line, n, pad=1, min_half=0)
+    assert w0 == [[18, 23], [29, 32], [69, 72]]    # old behaviour: segment + pad, never merged
+
+
+def test_model_variance_is_evaluated_at_the_sky():
+    from llamas_pyjamas.Sky.skyLineRefine import model_variance
+    x, sky = _sky_with_lines()
+    counts = sky + rng.normal(0, 5, x.size)
+    err = np.sqrt(0.95 * np.clip(counts, 0, None) + 300.0)       # the extraction's form
+    v = model_variance(counts, err, sky)
+    assert np.allclose(v, 0.95 * sky + 300.0, rtol=1e-6)
+    assert model_variance(counts, np.full(x.size, np.nan), sky) is None
+
+
+def test_camera_driver_uses_the_errors_for_weights():
+    class Cam:
+        pass
+    x, sky = _sky_with_lines()
+    S = np.vstack([sky, sky]); C = S + 0.12 * np.vstack([sky - 40, sky - 40])
+    outs = []
+    for errs in (None, np.sqrt(np.clip(C, 0, None) + 100.0)):
+        cam = Cam(); cam.sky = S.copy(); cam.counts = C
+        if errs is not None:
+            cam.errors = errs
+        refine_sky_lines_pkl([cam], {}, metadata=[{"channel": "green"}])
+        outs.append(cam.sky_line_refine)
+    line = sky - 40.0; core = line > 0.3 * line.max()
+    for o in outs:                                  # noiseless amplitude residual: both remove it
+        assert np.std((C - S - o)[0][core]) < 0.25 * np.std((C - S)[0][core])
+    assert not np.allclose(outs[0], outs[1])       # and the weights were actually used
+
+
 if __name__ == "__main__":
     p = f = 0
     for name in list(globals()):
