@@ -318,21 +318,24 @@ sky_selection_method = stratified
 # frame: blank-sky MEF(s); only the first is used for now.
 # sky_frame_files = /path/to/sky1_mef.fits, /path/to/sky2_mef.fits
 
-# Per-camera additive continuum pedestal, measured from blank fibres and subtracted
+# Additive continuum offset left by the sky model, measured from blank fibres and subtracted
 # before fibre flat fielding. Narrow line emission is preserved; diffuse continuum may not be.
-sky_pedestal = true                   # [standard setup] per-camera continuum-floor subtraction
-sky_pedestal_scope = template         # 'template' (recommended): per-camera floor shape from many
-#                                     # fields x one amplitude per frame. 'slit': per-frame profile
-#                                     # along the slit. 'camera': one constant per camera.
-# sky_pedestal_template = /path/to/floor_template_{channel}.fits   # optional; default builds one
-#                                     # from this run, falling back to the shipped template.
+sky_pedestal = true                   # [standard setup] continuum-offset subtraction
+sky_pedestal_scope = edge             # 'edge' (recommended): one wavelength-flat offset per fibre,
+#                                     # from the blank fibres next to it along the slit; each frame
+#                                     # stands alone. 'template': per-camera floor shape from all the
+#                                     # frames of the run x one amplitude per frame, then the same
+#                                     # per-fibre offset. 'slit': per-frame profile along the slit.
+#                                     # 'camera': one constant per camera.
+# sky_pedestal_template = /path/to/floor_template_{channel}.fits   # scope=template only; default
+#                                     # builds one from this run, falling back to the shipped template.
 # sky_pedestal_min_exptime = 300      # skip shorter exposures (standards)
 # sky_pedestal_window = 51            # continuum median-filter width in wavelength (pixels)
 # sky_pedestal_slit_window = 15       # scope=slit: local-linear fit half-width along the slit (fibres)
 # sky_pedestal_blank_pct = 60         # scope=slit: blank = faintest this-% of live fibres
 # sky_pedestal_nfibres = 40           # scope=camera: blank fibres per camera used to measure the floor
 # sky_pedestal_clip_negative = False  # clip the pedestal at >= 0
-# sky_pedestal_edge_refine = True     # scope=template: also remove the per-fibre continuum offset.
+# sky_pedestal_edge_refine = True     # scope=edge/template: remove the per-fibre continuum offset.
 #                                     # Assumes the IFU is mostly blank sky; turn off for source-filled
 #                                     # fields with dedicated sky exposures.
 # sky_pedestal_edge_window = 4        # edge-refine running-median half-width (fibres)

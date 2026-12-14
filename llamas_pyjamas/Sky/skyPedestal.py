@@ -34,8 +34,13 @@ logger = logging.getLogger(__name__)
 PEDESTAL_WINDOW = 51        # continuum median-filter width (pixels); >> OH/line widths
 PEDESTAL_NFIBRES = 40       # scope='camera': the N faintest fibres per camera
 SLIT_WINDOW = 15            # scope='slit': running-median half-width along the slit (fibres)
-EDGE_WINDOW = 4             # scope='template' edge-refine: running-median half-width (fibres); small
-                           # enough to follow the ~7-fibre slit-edge ramp
+EDGE_WINDOW = 4             # edge-refine: running-median half-width (fibres); small enough to
+                           # follow the ~7-fibre slit-edge ramp
+DEFAULT_SCOPE = 'edge'      # the per-fibre offset (edge refine) alone. With the master dark
+                           # subtracted the floor template adds nothing in blue and green and ~10%
+                           # in red (ut20261001_02), and it ties a frame's continuum to the other
+                           # frames of the run; 'template' / 'slit' / 'camera' remain as options.
+EDGE_SCOPES = ('edge', 'template')   # scopes that apply the edge refine
 BLANK_PCT = 60.0            # scope='slit'/edge-refine: blank = faintest this-percent of live fibres
 MIN_BLANK = 5               # need at least this many blank fibres to estimate a pedestal
 
@@ -271,14 +276,18 @@ def _blank_mask(sci, n_fibres):
     return build_sky_mask(bright, finite, method="dimmest", n_fibres=int(n_fibres)).mask
 
 
-def edge_refine_profile(counts, sky, blank_mask, window=EDGE_WINDOW):
+def edge_refine_profile(counts, sky, blank_mask, window=EDGE_WINDOW, bad=None):
     """Residual per-slit-position continuum offset -> per-fibre additive correction.
 
-    Removes the smooth per-fibre continuum residual the main sky subtraction + template pedestal leave
-    behind (worst as a ~7-fibre over-subtraction ramp at each benchside slit edge). Fibres map to
+    Removes the smooth per-fibre continuum residual the main sky subtraction leaves behind (worst as
+    a ~7-fibre over-subtraction ramp at each benchside slit edge). Fibres map to
     contiguous bands in the reconstructed image, so this residual shows up as horizontal benchside
     STRIPING. Per benchside, per exposure:
-      1. r[i] = median over ALL wavelengths of (counts-sky)[i] (blind to narrow spectral features).
+      1. r[i] = median over the USABLE wavelengths of (counts-sky)[i] (blind to narrow spectral
+         features). Pixels flagged in ``bad`` (n_fib, n_wave) and pixels with no counts (zero-filled
+         or non-finite) are left out: a zero-filled pixel has a residual of -sky, or of exactly 0
+         beyond the sky model, and either one moves the median (+0.8 ADU left in every blank fibre,
+         and no correction at all in blue, on ut20261001_02).
       2. prof[i] = median of r over the BLANK fibres (``blank_mask``) within ``window`` positions
          of i -> a running median ALONG the slit; window small to follow the edge ramp.
     Returns prof (n_fib,), a WAVELENGTH-FLAT per-fibre offset to ADD to the sky model.
@@ -294,10 +303,13 @@ def edge_refine_profile(counts, sky, blank_mask, window=EDGE_WINDOW):
     idx = np.where(np.asarray(blank_mask, bool))[0]
     if idx.size < MIN_BLANK:
         return np.zeros(nfib)
+    usable = np.isfinite(counts) & (counts != 0) & np.isfinite(sky)
+    if bad is not None:
+        usable &= ~np.asarray(bad, bool)
     r = np.full(nfib, np.nan)
     for i in idx:
         d = counts[i] - sky[i]
-        fin = np.isfinite(d)
+        fin = usable[i]
         if fin.sum() > 50:
             r[i] = np.nanmedian(d[fin])
     ok = idx[np.isfinite(r[idx])]
@@ -319,15 +331,17 @@ def apply_continuum_pedestal(science, config, metadata=None, frame_exptime=None)
     ``science`` is the list of per-camera extraction objects from a sky-subtracted pkl (``.sky``
     already populated by ``skyModel_1d``). Config keys (all optional):
 
-    * ``sky_pedestal_scope``    'slit' (default: per-fibre profile, smooth along the slit —
-                                matches the diagnosed residual shape) or 'camera' (one constant
+    * ``sky_pedestal_scope``    'edge' (default: the per-fibre offset alone, see
+                                :func:`edge_refine_profile`), 'template' (static floor template x
+                                one amplitude per frame, then the per-fibre offset), 'slit'
+                                (per-fibre profile, smooth along the slit) or 'camera' (one constant
                                 profile per camera; falsified for the striping, kept for comparison)
     * ``sky_pedestal_window``   continuum median-filter width in wavelength (px), default 51
     * ``sky_pedestal_slit_window``  scope='slit': running-median half-width along the slit (fibres), default 15
     * ``sky_pedestal_blank_pct``    scope='slit': blank = faintest this-% of live fibres, default 60
     * ``sky_pedestal_nfibres``  scope='camera': blank fibres per camera, default 40
     * ``sky_pedestal_clip_negative``  clip pedestal at 0, default False
-    * ``sky_pedestal_edge_refine``  scope='template': also remove the residual per-fibre continuum
+    * ``sky_pedestal_edge_refine``  scope='edge'/'template': remove the residual per-fibre continuum
                                 offset -> flattens benchside striping. Default True. ASSUMES the IFU
                                 is >~60% blank sky; set False when sky is measured from dedicated
                                 blank-sky exposures (source-filled fields).
@@ -340,7 +354,7 @@ def apply_continuum_pedestal(science, config, metadata=None, frame_exptime=None)
     win = int(config.get("sky_pedestal_window", PEDESTAL_WINDOW))
     nfib = int(config.get("sky_pedestal_nfibres", PEDESTAL_NFIBRES))
     clip = bool(config.get("sky_pedestal_clip_negative", False))
-    scope = str(config.get("sky_pedestal_scope", "slit")).lower()
+    scope = str(config.get("sky_pedestal_scope", DEFAULT_SCOPE)).lower()
     slit_win = int(config.get("sky_pedestal_slit_window", SLIT_WINDOW))
     blank_pct = float(config.get("sky_pedestal_blank_pct", BLANK_PCT))
     templates = {}                                         # channel -> {cam: T}, lazy-loaded
@@ -382,6 +396,8 @@ def apply_continuum_pedestal(science, config, metadata=None, frame_exptime=None)
             sci.sky = np.asarray(sky, float) + ped
             sci.sky_pedestal_amp = amp
             logger.info("skyPedestal(template): %s %s amplitude=%.2f", chan, cam, amp)
+        elif scope == "edge":
+            ped = np.zeros_like(counts)                    # the per-fibre offset below is the correction
         elif scope == "slit":
             # smooth along-slit per-fibre profile (the diagnosed shape of the residual floor)
             blank = _blank_mask_frac(sci, blank_pct)
@@ -398,8 +414,8 @@ def apply_continuum_pedestal(science, config, metadata=None, frame_exptime=None)
             sci.sky = np.asarray(sky, float) + ped[None, :]
         sci.sky_pedestal = ped
         # edge-refine: remove the residual per-fibre continuum offset (benchside striping). Assumes
-        # >~60% blank sky. Template scope only; 'slit' is already per-fibre along the slit.
-        if scope == "template" and bool(config.get("sky_pedestal_edge_refine", True)):
+        # >~60% blank sky. Not for 'slit', which is already per-fibre along the slit.
+        if scope in EDGE_SCOPES and bool(config.get("sky_pedestal_edge_refine", True)):
             er = edge_refine_profile(counts, np.asarray(sci.sky, float),
                                      _blank_mask_frac(sci, blank_pct),
                                      window=int(config.get("sky_pedestal_edge_window", EDGE_WINDOW)))
@@ -491,7 +507,7 @@ def apply_pedestal_rss(rss_file, config, template_path=None):
         logger.warning("skyPedestal(rss): could not infer channel from %s; skipped", base)
         return rss_file
 
-    scope = str(config.get("sky_pedestal_scope", "slit")).lower()
+    scope = str(config.get("sky_pedestal_scope", DEFAULT_SCOPE)).lower()
     win = int(config.get("sky_pedestal_window", PEDESTAL_WINDOW))
     blank_pct = float(config.get("sky_pedestal_blank_pct", BLANK_PCT))
     slit_win = int(config.get("sky_pedestal_slit_window", SLIT_WINDOW))
@@ -514,6 +530,9 @@ def apply_pedestal_rss(rss_file, config, template_path=None):
         skysub = np.asarray(h['SKYSUB'].data, float)
         bs = np.array([str(b).strip() for b in h['FIBERMAP'].data['BENCHSIDE']])
         exptime = exposure_time(hdr, default=0.0)
+        # Shared bad-pixel rule (bad MASK bits + zero-count pixels), for the per-fibre offset.
+        from llamas_pyjamas.File.llamasRSS import bad_pixel_mask
+        bad_pix = np.asarray(bad_pixel_mask(h), bool)
 
         # template-scope: resolve + load the per-camera templates (graceful fallback)
         tpl, bunit = {}, 'counts'
@@ -544,6 +563,8 @@ def apply_pedestal_rss(rss_file, config, template_path=None):
                 if bunit == 'counts/s' and exptime and exptime > 0:
                     T = T * float(exptime)
                 ped, _amp = estimate_template_pedestal(c_cam, s_cam, blank, T, cont_window=win)
+            elif scope == 'edge':
+                ped = np.zeros_like(c_cam)                 # the per-fibre offset below is the correction
             elif scope == 'slit':
                 ped = estimate_slit_pedestal(c_cam, s_cam, blank, cont_window=win,
                                              slit_window=slit_win, clip_negative=clip)
@@ -552,16 +573,17 @@ def apply_pedestal_rss(rss_file, config, template_path=None):
                 ped = ped[None, :]
             sky[sel] = s_cam + ped
             skysub[sel] = skysub[sel] - ped
-            if scope == 'template' and bool(config.get("sky_pedestal_edge_refine", True)):
+            if scope in EDGE_SCOPES and bool(config.get("sky_pedestal_edge_refine", True)):
                 er = edge_refine_profile(c_cam, sky[sel], blank,
-                                         window=int(config.get("sky_pedestal_edge_window", EDGE_WINDOW)))
+                                         window=int(config.get("sky_pedestal_edge_window", EDGE_WINDOW)),
+                                         bad=bad_pix[sel])
                 sky[sel] = sky[sel] + er[:, None]
                 skysub[sel] = skysub[sel] - er[:, None]
             n_cam += 1
 
         h['SKY'].data = sky.astype(h['SKY'].data.dtype)
         h['SKYSUB'].data = skysub.astype(h['SKYSUB'].data.dtype)
-        hdr['SKYPED'] = (True, "per-camera additive continuum pedestal subtracted (RSS stage)")
+        hdr['SKYPED'] = (True, "continuum pedestal / per-fibre offset subtracted (RSS stage)")
         hdr['SKYPEDSC'] = (scope, "pedestal scope")
         h.writeto(rss_file, overwrite=True)
     logger.info("skyPedestal(rss): applied scope=%s on %d cameras -> %s", scope, n_cam, base)
@@ -612,7 +634,7 @@ def run_pedestal_stage(rss_files, config, out_dir):
         ch = next((c for c in ('red', 'green', 'blue') if f'_RSS_{c}' in b or f'_{c}.fits' in b), None)
         if ch:
             by_chan[ch].append(f)
-    scope = str(config.get('sky_pedestal_scope', 'slit')).lower()
+    scope = str(config.get('sky_pedestal_scope', DEFAULT_SCOPE)).lower()
     clobber = bool(config.get('clobber', False))
     n = 0
     for ch, files in by_chan.items():

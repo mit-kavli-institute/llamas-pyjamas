@@ -197,7 +197,7 @@ CONFIG_CATALOG = [
         ('sky_empirical_min_blank', 'int', '3', None, 'Min blank dithers per fibre to build its empirical sky.'),
         ('sky_empirical_blank_frac', 'float', '0.6', None, 'Fraction of dithers (faintest, per fibre) treated as blank sky.'),
         ('sky_pedestal', 'bool', 'true', None, 'Per-camera additive continuum-floor (scattered-light) subtraction; run-level, pre-fibre-flat. [standard: on]'),
-        ('sky_pedestal_scope', 'enum', 'template', ['template', 'slit', 'camera'], "Pedestal floor shape source. 'template' (recommended): static per-run/shipped counts/sec template x per-frame amplitude."),
+        ('sky_pedestal_scope', 'enum', 'edge', ['edge', 'template', 'slit', 'camera'], "Continuum-offset method. 'edge' (recommended): one wavelength-flat offset per fibre from its blank neighbours. 'template': per-run/shipped counts/sec floor template x per-frame amplitude, then the per-fibre offset."),
         ('sky_pedestal_template', 'str', '', None, 'Floor-template path with {channel} (blank = auto per-run counts/sec build, else shipped fallback).'),
         ('sky_pedestal_min_exptime', 'int', '300', None, 'Skip the pedestal on exposures shorter than this (s) — negligible floor.'),
         ('sky_framework', 'bool', 'true', None, 'Advanced post-FF RSS sky framework (master switch). [standard: on]'),

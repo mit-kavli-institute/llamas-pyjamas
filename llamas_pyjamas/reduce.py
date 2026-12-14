@@ -4429,7 +4429,7 @@ def main(config_path):
                 _ped_rss.append(_f)
             if _ped_rss:
                 print(f"Applying run-level continuum pedestal to {len(_ped_rss)} RSS files "
-                      f"(scope={config.get('sky_pedestal_scope', 'slit')})...")
+                      f"(scope={config.get('sky_pedestal_scope', 'edge')})...")
                 try:
                     run_pedestal_stage(_ped_rss, config, extraction_path)
                 except Exception as _ped_exc:               # never fatal
