@@ -36,10 +36,12 @@ PEDESTAL_NFIBRES = 40       # scope='camera': the N faintest fibres per camera
 SLIT_WINDOW = 15            # scope='slit': running-median half-width along the slit (fibres)
 EDGE_WINDOW = 4             # edge-refine: running-median half-width (fibres); small enough to
                            # follow the ~7-fibre slit-edge ramp
-DEFAULT_SCOPE = 'edge'      # the per-fibre offset (edge refine) alone. With the master dark
-                           # subtracted the floor template adds nothing in blue and green and ~10%
-                           # in red (ut20261001_02), and it ties a frame's continuum to the other
-                           # frames of the run; 'template' / 'slit' / 'camera' remain as options.
+DEFAULT_SCOPE = 'template'  # floor template x one amplitude per frame, then the per-fibre offset.
+                           # In single frames the template adds little once the master dark is
+                           # subtracted, but what it removes is the same in every frame of a run
+                           # and does not average down: stacks of ut20260930_01 have ~1.5x the
+                           # background scatter without it (no change on ut20261001_02).
+                           # 'edge' (per-fibre offset alone) / 'slit' / 'camera' remain as options.
 EDGE_SCOPES = ('edge', 'template')   # scopes that apply the edge refine
 BLANK_PCT = 60.0            # scope='slit'/edge-refine: blank = faintest this-percent of live fibres
 MIN_BLANK = 5               # need at least this many blank fibres to estimate a pedestal
@@ -331,9 +333,9 @@ def apply_continuum_pedestal(science, config, metadata=None, frame_exptime=None)
     ``science`` is the list of per-camera extraction objects from a sky-subtracted pkl (``.sky``
     already populated by ``skyModel_1d``). Config keys (all optional):
 
-    * ``sky_pedestal_scope``    'edge' (default: the per-fibre offset alone, see
-                                :func:`edge_refine_profile`), 'template' (static floor template x
-                                one amplitude per frame, then the per-fibre offset), 'slit'
+    * ``sky_pedestal_scope``    'template' (default: static floor template x one amplitude per
+                                frame, then the per-fibre offset), 'edge' (the per-fibre offset
+                                alone, see :func:`edge_refine_profile`), 'slit'
                                 (per-fibre profile, smooth along the slit) or 'camera' (one constant
                                 profile per camera; falsified for the striping, kept for comparison)
     * ``sky_pedestal_window``   continuum median-filter width in wavelength (px), default 51

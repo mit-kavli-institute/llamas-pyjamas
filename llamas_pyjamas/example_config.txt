@@ -321,11 +321,12 @@ sky_selection_method = stratified
 # Additive continuum offset left by the sky model, measured from blank fibres and subtracted
 # before fibre flat fielding. Narrow line emission is preserved; diffuse continuum may not be.
 sky_pedestal = true                   # [standard setup] continuum-offset subtraction
-sky_pedestal_scope = edge             # 'edge' (recommended): one wavelength-flat offset per fibre,
-#                                     # from the blank fibres next to it along the slit; each frame
-#                                     # stands alone. 'template': per-camera floor shape from all the
-#                                     # frames of the run x one amplitude per frame, then the same
-#                                     # per-fibre offset. 'slit': per-frame profile along the slit.
+sky_pedestal_scope = template         # 'template' (recommended): per-camera floor shape from all the
+#                                     # frames of the run x one amplitude per frame, then one
+#                                     # wavelength-flat offset per fibre from the blank fibres next
+#                                     # to it along the slit. Matters most when frames are stacked.
+#                                     # 'edge': the per-fibre offset alone; each frame stands alone.
+#                                     # 'slit': per-frame profile along the slit.
 #                                     # 'camera': one constant per camera.
 # sky_pedestal_template = /path/to/floor_template_{channel}.fits   # scope=template only; default
 #                                     # builds one from this run, falling back to the shipped template.

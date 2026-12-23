@@ -232,10 +232,15 @@ def test_edge_refine_ignores_zero_filled_and_flagged_pixels():
     assert np.all(np.abs(prof2 - 1.5) < 0.05)
 
 
-def test_edge_scope_is_the_default_and_needs_no_template():
+def test_template_scope_is_the_default():
+    from llamas_pyjamas.Sky.skyPedestal import DEFAULT_SCOPE
+    assert DEFAULT_SCOPE == 'template'
+
+
+def test_edge_scope_needs_no_template():
     counts, sky0, tp, _floor = _camera(floor_amp=2.0)           # ~+2 (to +6) in every fibre
     cam = _Cam(counts, sky0.copy(), tp)
-    apply_continuum_pedestal([cam], {})
+    apply_continuum_pedestal([cam], {'sky_pedestal_scope': 'edge'})
     assert np.allclose(cam.sky_pedestal, 0.0)                   # no template term
     assert np.all(np.abs(cam.sky_edge_refine - 4.0) < 0.5)      # median of 2 + 0.01 x over 400 px
     assert np.allclose(np.asarray(cam.sky) - sky0, cam.sky_edge_refine[:, None])
