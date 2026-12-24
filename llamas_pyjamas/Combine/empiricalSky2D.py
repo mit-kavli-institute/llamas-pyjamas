@@ -55,6 +55,9 @@ def _load_trace(trace_dir, color, bench, side):
     return pickle.load(open(p, "rb"))
 
 
+BLANK_NSIG = 5.0     # a dither is not blank for a fibre this many x the scatter above its faint level
+
+
 def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Per-pixel empirical 2D sky for one detector across a field's dithers (all in trace space).
 
@@ -79,18 +82,27 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
     S = np.nanmedian(cont, axis=1)
     S_safe = np.where(np.isfinite(S) & (S > 0), S, np.nan)
 
-    # blank dithers per fibre = faintest n_blank_target, judged RELATIVE to each frame's sky level.
-    # On raw brightness the choice is just the faint-sky frames (226-377 ADU across one red field):
-    # every ordinary fibre then uses the same frames, and a fibre with a source is pushed onto the
-    # bright-sky ones.
-    n_blank_target = min(max(int(min_blank), int(round(blank_frac * ndith))), ndith)
+    # blank dithers per fibre = EVERY dither in which the fibre is not on a source, judged relative
+    # to each frame's sky level: a dither is dropped when the fibre stands more than BLANK_NSIG x
+    # the scatter above its own faint level (its 2nd-faintest dither). A blank fibre then uses all
+    # the dithers, the same set as every other blank fibre. Taking a fixed number of the faintest
+    # instead leaves a different selection offset in each fibre (1.5 ADU fixed pattern on a red
+    # field, ut20260930_01), and on raw brightness it just picks the faint-sky frames.
+    # blank_frac is kept for the call signature only.
     blank_of = {}                                          # fibre -> list of blank dither indices
     nblank = np.zeros(nfib, dtype=int)
     rel = cont / S_safe[:, None]
+    relf = np.where(np.isfinite(rel), rel, np.inf)
+    base = np.sort(relf, axis=0)[min(1, ndith - 1)]        # per fibre: 2nd-faintest dither
+    dev = rel - np.where(np.isfinite(base), base, np.nan)[None, :]
+    good = dev[np.isfinite(dev)]
+    sig = 1.4826 * np.median(np.abs(good - np.median(good))) if good.size else 0.0
+    isblank = np.isfinite(dev) & (dev < BLANK_NSIG * sig)
     for f in range(nfib):
-        bi = rel[:, f]
-        order = np.argsort(np.where(np.isfinite(bi), bi, np.inf))
-        blank = [d for d in order[:n_blank_target] if np.isfinite(bi[d]) and np.isfinite(S_safe[d])]
+        blank = [int(d) for d in np.where(isblank[:, f])[0]]
+        if len(blank) < min_blank:                         # source in most dithers: the faintest few
+            order = np.argsort(relf[:, f])[:int(min_blank)]
+            blank = [int(d) for d in order if np.isfinite(relf[d, f])]
         if len(blank) >= min_blank:
             blank_of[f] = blank
             nblank[f] = len(blank)

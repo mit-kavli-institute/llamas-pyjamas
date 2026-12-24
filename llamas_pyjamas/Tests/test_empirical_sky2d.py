@@ -54,6 +54,16 @@ def test_source_flux_is_kept():
         assert abs(np.median((stack[t] - emp[t])[px])) < 0.5
 
 
+def test_blank_fibres_use_every_dither():
+    # a fixed number of the faintest dithers left a different selection offset in each fibre
+    # (1.5 ADU fixed pattern on ut20260930_01 red); a blank fibre must use all of them
+    stack, fiberimg, _pattern = _field({3: ((3, 4), 50.0)})
+    _emp, nblank, _S = build_camera_2d_sky(stack, fiberimg)
+    blank = [f for f in range(NFIB) if f != 3]
+    assert np.all(nblank[blank] == LEVELS.size), nblank
+    assert nblank[3] == LEVELS.size - 2                              # the two dithers on source dropped
+
+
 if __name__ == '__main__':
     import sys
     fns = [(k, v) for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
