@@ -79,12 +79,16 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
     S = np.nanmedian(cont, axis=1)
     S_safe = np.where(np.isfinite(S) & (S > 0), S, np.nan)
 
-    # blank dithers per fibre = faintest n_blank_target
+    # blank dithers per fibre = faintest n_blank_target, judged RELATIVE to each frame's sky level.
+    # On raw brightness the choice is just the faint-sky frames (226-377 ADU across one red field):
+    # every ordinary fibre then uses the same frames, and a fibre with a source is pushed onto the
+    # bright-sky ones.
     n_blank_target = min(max(int(min_blank), int(round(blank_frac * ndith))), ndith)
     blank_of = {}                                          # fibre -> list of blank dither indices
     nblank = np.zeros(nfib, dtype=int)
+    rel = cont / S_safe[:, None]
     for f in range(nfib):
-        bi = cont[:, f]
+        bi = rel[:, f]
         order = np.argsort(np.where(np.isfinite(bi), bi, np.inf))
         blank = [d for d in order[:n_blank_target] if np.isfinite(bi[d]) and np.isfinite(S_safe[d])]
         if len(blank) >= min_blank:
@@ -129,12 +133,14 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
         for d in all_d:
             if d == t:
                 continue
-            acc[d] = np.where(blankimg[d], stack[d], np.nan)     # native level (no pre-scaling)
-        shape = np.nanmedian(acc, axis=0)                         # LOO sky shape @ ~median blank level
+            # each dither at unit sky level: a pixel's median must not depend on WHICH dithers are
+            # blank for its fibre (at native level a source fibre, whose blank dithers differ from
+            # everyone else's, got the sky level of its own set and lost ~20% of its flux)
+            acc[d] = np.where(blankimg[d], stack[d] / S_safe[d], np.nan)
+        shape = np.nanmedian(acc, axis=0) * S_safe[t]             # LOO sky shape at the target's level
         bt = blankimg[t] & np.isfinite(shape) & np.isfinite(stack[t])
-        if bt.sum() < 500:                                        # too few blank px: single-scale fallback
-            lvl = np.nanmedian(shape[bt]) if bt.any() else np.nan
-            emp_sky[t] = shape * (S_safe[t] / lvl) if (lvl and lvl > 0) else shape
+        if bt.sum() < 500:                                        # too few blank px: level scaling only
+            emp_sky[t] = shape
             continue
         cont_level = np.nanmedian(shape[bt])
         oh = shape > OH_FACTOR * cont_level                       # OH-line vs continuum pixels
