@@ -241,6 +241,76 @@ class SuperRSS:
                         ', '.join(f'{c}:{n}' for c, n in out.items() if n))
         return out
 
+    def reject_outliers(self, *, nsigma=6.0, factor=2.0, radius_arcsec=1.0, min_exposures=3,
+                        grow=1) -> Dict[str, int]:
+        """Mask pixels that are bright in ONE exposure and absent from the others (cosmic rays and
+        other single-frame events the per-frame rejection missed), so they drop out of every view.
+
+        Fibres of different exposures do not coincide, so a pixel is judged against the fibres of
+        the OTHER exposures within ``radius_arcsec`` of it on the sky, at the same wavelength (their
+        spectra interpolated onto its own wavelengths, for the comparison only). It is masked when
+
+            flux > factor * max(neighbours, 0) + nsigma * sigma
+
+        and at least ``min_exposures`` other exposures have data there. The comparison is with the
+        brightest neighbour and allows a factor on top, so a source (which every exposure sees,
+        but whose flux in a fibre depends on where the fibre sits on its profile, on the seeing
+        and on the DAR) is left alone; only positive outliers are removed. Masked pixels are
+        grown by ``grow`` pixels in wavelength and get mask=True, var=inf, and nobridge=True (a
+        resampler must not interpolate across them). Call after :meth:`apply_scales`.
+        Returns {channel: n_pixels_masked}."""
+        from scipy.spatial import cKDTree
+        out: Dict[str, int] = {}
+        nexp = self.n_exposures
+        for c, st in self.channels.items():
+            out[c] = 0
+            if nexp <= min_exposures:
+                continue
+            pos = np.isfinite(st.ra) & np.isfinite(st.dec)
+            if pos.sum() < 2:
+                continue
+            dec0 = float(np.nanmedian(st.dec[pos]))
+            xy = np.column_stack(((st.ra - np.nanmedian(st.ra[pos])) * np.cos(np.radians(dec0)) * 3600.0,
+                                  (st.dec - dec0) * 3600.0))
+            rows = np.where(pos)[0]
+            tree = cKDTree(xy[rows])
+            good = ~st.mask & np.isfinite(st.flux) & np.isfinite(st.var)
+            order = [np.argsort(st.wave[j]) for j in range(st.n_fibres)]
+            newbad = np.zeros(st.flux.shape, bool)
+            for i in rows:
+                if not good[i].any():
+                    continue
+                nb = [rows[k] for k in tree.query_ball_point(xy[i], radius_arcsec)]
+                nb = [j for j in nb if st.exposure[j] != st.exposure[i] and good[j].sum() > 1]
+                if len({int(st.exposure[j]) for j in nb}) < min_exposures:
+                    continue
+                ref = np.full(st.flux.shape[1], -np.inf)
+                seen = np.zeros((nexp, st.flux.shape[1]), bool)
+                for j in nb:
+                    o = order[j][good[j][order[j]]]
+                    v = np.interp(st.wave[i], st.wave[j][o], st.flux[j][o], left=np.nan, right=np.nan)
+                    f = np.isfinite(v)
+                    ref[f] = np.maximum(ref[f], v[f])
+                    seen[int(st.exposure[j])] |= f
+                enough = seen.sum(axis=0) >= min_exposures
+                thr = factor * np.clip(ref, 0.0, None) + nsigma * np.sqrt(st.var[i])
+                with np.errstate(invalid='ignore'):
+                    newbad[i] = good[i] & enough & (st.flux[i] > thr)
+            if grow > 0 and newbad.any():
+                g = newbad.copy()
+                for s in range(1, int(grow) + 1):
+                    g[:, s:] |= newbad[:, :-s]
+                    g[:, :-s] |= newbad[:, s:]
+                newbad = g & good
+            st.mask[newbad] = True
+            st.var[newbad] = np.inf
+            if st.nobridge is not None:
+                st.nobridge[newbad] = True
+            out[c] = int(newbad.sum())
+        logger.info('outlier rejection across exposures (pixels masked): %s',
+                    ', '.join(f'{c}:{n}' for c, n in out.items()) or 'none')
+        return out
+
     def exclude_cameras(self, cameras) -> Dict[str, int]:
         """Leave whole cameras out of every view: their fibres become no-data (mask=True,
         var=inf), as :meth:`mask_bad_fibres` does, so the coverage simply goes shallower there.
