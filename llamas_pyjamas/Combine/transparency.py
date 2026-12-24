@@ -102,13 +102,23 @@ def measure_reference_flux(super_rss, sources: Sequence[SkyCoord], *, radius_arc
     Complete-coverage: if ANY fibre-channel inside the aperture lacks a usable band integral
     (masked, too little data in the window), the measurement is NaN rather than a partial sum --
     a fibre silently missing from one exposure's sum would make that exposure look faint and be
-    scaled up. A source the exposure does not cover is also NaN."""
+    scaled up. A source the exposure does not cover is also NaN.
+
+    Fibres the co-add leaves out as strong negative outliers (``SuperRSS.mask_bad_fibres``) are
+    put back for this measurement. With a quiet sky a few over-subtracted fibres in a source's
+    wings trip that cut, and they made the red photometry NaN in 5 of 7 exposures of one field
+    (ut20260930_01, J2151): the scales were then filled from the other two."""
     lo, hi = band or _full_band(super_rss, channels)
     ras, decs, vals, exps = [], [], [], []
     for c in super_rss._resolve_channels(channels):
         st = super_rss.channels[c]
-        common = common_coverage(st.wave, ~st.mask & np.isfinite(st.flux))
-        bi = band_integral(st.flux, st.wave, st.mask, lo, hi, common=common)
+        mask = st.mask
+        if getattr(st, 'badfibre_premask', None):
+            mask = st.mask.copy()
+            for r, m in st.badfibre_premask.items():
+                mask[r] = m
+        common = common_coverage(st.wave, ~mask & np.isfinite(st.flux))
+        bi = band_integral(st.flux, st.wave, mask, lo, hi, common=common)
         if not np.isfinite(bi.value).any():
             continue                                  # this channel does not cover the band
         placed = np.isfinite(st.ra) & np.isfinite(st.dec)

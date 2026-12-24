@@ -109,6 +109,10 @@ class ChannelStack:
     nobridge: Optional[np.ndarray] = None
     #: (N,) str, the fibre's FIBERMAP BENCHSIDE (e.g. '2B'); None = not recorded.
     benchside: Optional[np.ndarray] = None
+    #: {row: its (nw,) mask before :meth:`SuperRSS.mask_bad_fibres` masked the whole fibre}.
+    #: Aperture photometry of the reference sources (transparency scales) puts these fibres
+    #: back: an over-subtracted fibre in a source's wings is still part of that source's flux.
+    badfibre_premask: Optional[Dict[int, np.ndarray]] = None
 
     @property
     def n_fibres(self) -> int:
@@ -233,6 +237,10 @@ class SuperRSS:
             med = float(np.median(rob[finite]))
             mad = float(np.median(np.abs(rob[finite] - med))) * 1.4826 or 1.0
             bad = finite & (rob < med - neg_nsigma * mad) & (rob < 0)
+            if st.badfibre_premask is None:
+                st.badfibre_premask = {}
+            for r in np.where(bad)[0]:
+                st.badfibre_premask.setdefault(int(r), st.mask[r].copy())
             st.mask[bad, :] = True
             st.var[bad, :] = np.inf
             out[c] = int(bad.sum())
@@ -328,6 +336,9 @@ class SuperRSS:
             if st.benchside is None:
                 raise ValueError(f'{c}: no BENCHSIDE recorded, cannot exclude {label}')
             sel = st.benchside == b
+            if st.badfibre_premask:                       # an excluded camera stays out of photometry
+                for r in np.where(sel)[0]:
+                    st.badfibre_premask.pop(int(r), None)
             st.mask[sel, :] = True
             st.var[sel, :] = np.inf
             out[label] = int(sel.sum())
