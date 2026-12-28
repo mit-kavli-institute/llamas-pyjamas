@@ -94,9 +94,16 @@ quote paths**). The authoritative, annotated list is
 --channels {blue,green,red}    channels to combine (default: all)
 --units {sb,flux}              surface brightness (default) or flux
 --weight {ivar,uniform,exptime}
---kernel {gaussian,tophat}     --fwhm ARCSEC   --pixscale ARCSEC
---scale-transparency           scale exposures to a common throughput (in-field source)
-  --scale-radius, --scale-sources, --scale-source RA DEC
+--kernel {gaussian,tophat}     --pixscale ARCSEC
+--fwhm ARCSEC                  kernel FWHM (default per channel: blue 0.75, green/red 0.65)
+--scale-transparency           scale exposures to the clearest one (in-field source)
+  --scale-radius (3), --scale-sources (1), --scale-source RA DEC
+--dar                          correct differential refraction per exposure (no ADC)
+--no-reject                    do not reject single-exposure outliers across exposures
+--keep-crossover               do not mask green > 6950 A and red < 6950 A
+--exclude-camera CH:SIDE       leave a camera out, e.g. green:2B
+--downweight-camera CH:SIDE    keep a camera at 1e-4 of its weight (fills gaps only)
+--wave-weight                  weight an image along wavelength by 1/variance (LAMEFF)
 --keep-bad-fibres              keep strongly-negative broken fibres (default: masked)
 --dwave A                      cube wavelength step (default: native median)
 --stage {auto,base,ff,ff_skysub}  which stage of each exposure (default: the final one)

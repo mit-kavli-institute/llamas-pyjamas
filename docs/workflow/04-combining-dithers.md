@@ -87,6 +87,43 @@ Useful options: `--channels`, `--band LO HI`, `--units sb|flux`, `--weight ivar|
 `--plane`, `-o out.fits`, `--png`. Outputs default to `reduced/combined/`. See
 [Reference](07-reference.md#combinefield) for the full list.
 
+### What the command does to a stack by default
+
+- **Outlier rejection across exposures.** A pixel of a spectrum is masked when it exceeds
+  twice the brightest spectrum within 1″ in the other exposures by more than 6σ (cosmic rays
+  the per-frame rejection missed). It needs at least four exposures; `--no-reject` turns it off.
+- **Dichroic crossover.** Green redward and red blueward of 6950 Å are masked: a channel
+  carries little light past the crossover and its flux calibration does not match the other
+  channel's there. `--keep-crossover` keeps them.
+- **Kernel width.** Without `--fwhm` the Gaussian kernel is 0.75″ in blue and 0.65″ in green
+  and red (the widest of the channels combined): the widest kernel at which the noise of
+  neighbouring 0.5″ pixels stayed uncorrelated in our dithered data. The best value depends
+  on the seeing and the dither pattern, so check it on your own field.
+- **Transparency scales** (`--scale-transparency`) use the brightest source alone, in a 3″
+  aperture, and scale every exposure to the clearest one.
+
+### Options for difficult data
+
+- `--dar` corrects **differential atmospheric refraction**, for data taken without a working
+  ADC. The walk of the reference source(s) with wavelength is measured in every exposure
+  across all three channels, and each fibre is moved back by it when the image or cube is
+  built. The correction is zero at 5700 Å, so the astrometry does not change.
+- `--downweight-camera green:2B` keeps a poor camera but multiplies its variance by 10⁴, so it
+  only fills the pixels that no other camera covers. Use it for a broadband image;
+  `--exclude-camera` removes the camera altogether, which is safer for narrowband work.
+- `--wave-weight` weights a band image along wavelength by the inverse of the typical variance
+  at each wavelength, which down-weights sky lines. The weight is the same curve for every
+  fibre, so the bandpass is the same across the image; its effective wavelength is written to
+  the header as `LAMEFF`.
+
+### Errors of aperture spectra from a cube
+
+Neighbouring cube pixels are built from the same fibres, so their errors are correlated and the
+cube's variance summed over an aperture is too small (about 2.3× for a 2″ aperture).
+[`aperture_error`](../../llamas_pyjamas/Combine/spectrum.py) gives the error of such a spectrum
+from the fibres that fall in the aperture instead. The fibre-space extractions (optimal
+extraction, the standard-star aperture) are not affected.
+
 ### Which file of each exposure is combined
 
 A reduction run with `keep_intermediate_rss = true` keeps three RSS files per exposure and
