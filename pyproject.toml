@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "llamas-pyjamas"
-version = "0.1.0"
+version = "1.2.0"
 description = "Data Reduction Pipeline for the Magellan LLAMAS Integral Field Spectrograph"
 authors = ["Your Name <you@example.com>"]
 license = "MIT"
