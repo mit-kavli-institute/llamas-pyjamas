@@ -93,6 +93,7 @@ class ExposureMeta:
     mjd: float
     scale: float = 1.0            #: photometric scale applied to flux (var *= scale^2)
     stage: str = ''               #: RSS processing stage loaded (base / ff / ff_skysub)
+    registered: bool = True       #: every channel carries a refined (registered) astrometry
 
 
 @dataclass
@@ -182,7 +183,8 @@ class SuperRSS:
             meta['XOVERTRM'] = float(self.crossover)
         if self.outliers_rejected:
             meta['OUTLREJ'] = True
-        names = {'header': 'OVR_HDR', 'mixed': 'OVR_MIX', 'nocheck': 'OVR_NCHK'}
+        names = {'header': 'OVR_HDR', 'mixed': 'OVR_MIX', 'nocheck': 'OVR_NCHK',
+                 'unreg': 'OVR_UREG'}
         for key, flag in self.overrides.items():
             if flag and key in names:
                 meta[names[key]] = True
@@ -647,12 +649,15 @@ def load_exposure(rss_path, *, plane='auto', channels=None, sky_penalty=0.0, sta
         logger.warning('%s: SKYSUB plane but no usable exposure time (%.3g); combining in raw counts '
                        '(exposures of different exptime will NOT match)', exposure_prefix(det), exptime)
 
+    from llamas_pyjamas.File.llamasRSS import wcs_quality
     data = {}
+    registered = True
     for c in want:
         if check_stages:
             check_stage_consistency(siblings[c], allow_header_mismatch=allow_header_mismatch)
         stages[c] = stage_of(siblings[c])
         with fits.open(siblings[c]) as hd:
+            registered = registered and wcs_quality(hd)[0] >= 2
             if resolved_plane == 'flam':
                 flux_ext, err_ext = _PLANES['flam']
             else:
@@ -687,13 +692,13 @@ def load_exposure(rss_path, *, plane='auto', channels=None, sky_penalty=0.0, sta
                               f'Override with allow_mixed_stage / --allow-mixed-stage.')
     loaded_stage = distinct[0] if len(distinct) == 1 else 'mixed'
     meta = ExposureMeta(exposure_id=exposure_prefix(det), path=det, exptime=exptime,
-                        airmass=airmass, mjd=mjd, stage=loaded_stage)
+                        airmass=airmass, mjd=mjd, stage=loaded_stage, registered=registered)
     return meta, resolved_plane, data
 
 
 def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reject_bad_fibres=True,
                     sky_penalty=0.0, stage='auto', check_stages=True, allow_header_mismatch=False,
-                    allow_mixed_stage=False, exclude_cameras=None):
+                    allow_mixed_stage=False, exclude_cameras=None, allow_unregistered=False):
     """Assemble a field's exposures into a :class:`SuperRSS`.
 
     ``rss_paths`` may list any channel -- and any stage -- of each exposure and may repeat an
@@ -775,6 +780,20 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
         raise MixedStageError(f'exposures are at different stages ({detail}); a co-add of '
                               f'flat-fielded and un-flat-fielded exposures is biased by the flat '
                               f'factors. Override with allow_mixed_stage / --allow-mixed-stage.')
+    from llamas_pyjamas.File.llamasRSS import UnregisteredError
+    unregistered = [m.exposure_id for m, _, _ in loaded if not m.registered]
+    if unregistered and len(loaded) > 1:             # one exposure alone cannot be misaligned
+        detail = (f'{len(unregistered)} of {len(loaded)} exposures have no registered '
+                  f'astrometry ({", ".join(unregistered)}): their fibres sit at the rough header '
+                  f'positions, which can be arcseconds off, so the exposures will not line up')
+        if not allow_unregistered:
+            raise UnregisteredError(
+                f'{detail}. Register them first (CubeViewer: WCS menu), or override with '
+                f'allow_unregistered / --allow-unregistered.')
+        for _ in range(3):
+            logger.warning('COMBINING UNREGISTERED EXPOSURES: %s. Sources will be smeared or '
+                           'doubled, and transparency scaling and outlier rejection are not '
+                           'reliable.', detail)
     stage = stages[0] if len(stages) == 1 else 'mixed'
     if stage == 'mixed':
         logger.warning('combining exposures at mixed stages: %s', stages)
@@ -815,7 +834,8 @@ def build_super_rss(rss_paths, *, plane='auto', channels=None, scales=None, reje
                        if all(b is not None for b in a['benchside']) else None))
 
     overrides = {k: True for k, v in (('header', allow_header_mismatch),
-                                       ('mixed', allow_mixed_stage), ('nocheck', not check_stages))
+                                       ('mixed', allow_mixed_stage), ('nocheck', not check_stages),
+                                       ('unreg', bool(unregistered) and len(loaded) > 1))
                  if v}
     sr = SuperRSS(field=field_name, plane=plane_resolved, bunit=bunit,
                   exposures=exposures, channels=channels_out, stage=stage, overrides=overrides,

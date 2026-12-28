@@ -108,6 +108,7 @@ def _dar_tracks(paths, args):
                          reject_bad_fibres=not args.keep_bad_fibres, stage=args.stage,
                          allow_mixed_stage=args.allow_mixed_stage,
                          allow_header_mismatch=args.allow_header_mismatch,
+                         allow_unregistered=args.allow_unregistered,
                          exclude_cameras=out or None)
     if not args.keep_crossover:
         sr.trim_crossover()
@@ -198,6 +199,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p.add_argument('--allow-header-mismatch', action='store_true',
                    help="use files whose primary header differs from their exposure's other "
                         'stages; recorded as OVR_HDR in the output header')
+    p.add_argument('--allow-unregistered', action='store_true',
+                   help='combine exposures that have no registered astrometry (fibres at the '
+                        'rough header positions, so the exposures will not line up); not '
+                        'with --dar; recorded as OVR_UREG in the output header')
     p.add_argument('--keep-bad-fibres', action='store_true',
                    help='do NOT mask strongly-negative (broken) fibres as no-data')
     p.add_argument('--exclude-camera', action='append', default=[], metavar='CHANNEL:BENCHSIDE',
@@ -256,6 +261,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                              sky_penalty=args.sky_penalty,
                              allow_mixed_stage=args.allow_mixed_stage,
                              allow_header_mismatch=args.allow_header_mismatch,
+                             allow_unregistered=args.allow_unregistered,
                              exclude_cameras=args.exclude_camera or None)
         logger.info(sr.summary())
         if not args.keep_crossover:

@@ -425,6 +425,7 @@ class CoaddCubeScene(SpectralScene):
             # (a legacy cube's plane comes from its BUNIT); the safety checks ran at combine time.
             sr = build_super_rss(paths, plane=ref_cube.meta.get('PLANE') or 'auto', stage=None,
                                  check_stages=False, allow_mixed_stage=True,
+                                 allow_unregistered=True,
                                  exclude_cameras=ref_cube.meta.get('EXCLCAM') or None)
             if ref_cube.meta.get('XOVERTRM'):             # and the rest of its preparation
                 sr.trim_crossover(float(ref_cube.meta['XOVERTRM']))

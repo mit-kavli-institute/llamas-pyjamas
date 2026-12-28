@@ -529,20 +529,40 @@ class CubeViewerWindow(QMainWindow):
             from llamas_pyjamas.CubeViewer.cubeViewCube import CoaddCubeScene
             from llamas_pyjamas.Combine.superRSS import MissingFluxCalibrationError
             prep = {k: opts.pop(k) for k in ('reject', 'crossover', 'dar', 'downweight', 'exclude')}
-            try:
-                sr = build_super_rss(paths, exclude_cameras=prep['exclude'] or None)  # all channels
-            except MissingFluxCalibrationError as exc:
-                # No silent fallback to counts: the user decides.
-                QApplication.restoreOverrideCursor()
-                answer = QMessageBox.question(
-                    self, 'Combine field',
-                    f'{exc}\n\nCombine the UNCALIBRATED sky-subtracted plane (counts/s) instead?',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
-                QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
-                sr = build_super_rss(paths, plane='skysub', exclude_cameras=prep['exclude'] or None)
+            from llamas_pyjamas.File.llamasRSS import UnregisteredError
+            build = dict(exclude_cameras=prep['exclude'] or None)
+            sr = None
+            while sr is None:                       # all channels; each override is asked for
+                try:
+                    sr = build_super_rss(paths, **build)
+                except MissingFluxCalibrationError as exc:
+                    # No silent fallback to counts: the user decides.
+                    QApplication.restoreOverrideCursor()
+                    answer = QMessageBox.question(
+                        self, 'Combine field',
+                        f'{exc}\n\nCombine the UNCALIBRATED sky-subtracted plane (counts/s) '
+                        'instead?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No)
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+                    build['plane'] = 'skysub'
+                except UnregisteredError as exc:
+                    QApplication.restoreOverrideCursor()
+                    answer = QMessageBox.warning(
+                        self, 'Combine field: UNREGISTERED exposures',
+                        f'{exc}\n\nRegister the exposures first (WCS menu). Combined as they '
+                        'are, sources will be smeared or doubled, transparency scaling and '
+                        'outlier rejection are unreliable, and the refraction correction is '
+                        'switched off.\n\nCombine the UNREGISTERED exposures anyway?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No)
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+                    build['allow_unregistered'] = True
+                    prep['dar'] = False
             if prep['crossover']:
                 sr.trim_crossover()
             try:                                   # transparency is best-effort (needs a bright src)
@@ -598,7 +618,9 @@ class CubeViewerWindow(QMainWindow):
                                       ('crossover trimmed', prep['crossover']),
                                       ('refraction corrected', tracks is not None),
                                       (f'{prep["downweight"]} down-weighted', prep['downweight']),
-                                      (f'{prep["exclude"]} excluded', prep['exclude'])) if on]
+                                      (f'{prep["exclude"]} excluded', prep['exclude']),
+                                      ('UNREGISTERED exposures (positions not aligned)',
+                                       sr.overrides.get('unreg'))) if on]
         self.statusBar().showMessage(
             f'Combined {len(paths)} exposures -> {", ".join(scene.channels)} cubes '
             f'({opts["kernel"]} {fwhm}, {opts["pixscale"]:.2f}"/pix, {opts["units"]}) in {outdir}')

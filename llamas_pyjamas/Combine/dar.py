@@ -135,6 +135,10 @@ def measure_tracks(super_rss, sources: Sequence, *, exclude_cameras=None
     ``'green:2B'``) leaves cameras out of the centroids without changing ``super_rss``: use it
     for cameras that are kept in the stack but not trusted, such as down-weighted ones."""
     from llamas_pyjamas.Combine.superRSS import parse_cameras
+    if super_rss.overrides.get('unreg'):
+        raise ValueError('the refraction cannot be measured on unregistered exposures: the '
+                         'reference sources are not where the fit looks for them. Register the '
+                         'exposures first.')
     out = parse_cameras(exclude_cameras)
 
     def rows(c, st, k):

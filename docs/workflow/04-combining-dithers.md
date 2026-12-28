@@ -104,6 +104,10 @@ Useful options: `--channels`, `--band LO HI`, `--units sb|flux`, `--weight ivar|
 
 ### What the command does to a stack by default
 
+- **Calibrated, registered input.** The command combines the flux-calibrated plane and
+  refuses exposures that are not flux-calibrated or not registered (see
+  [below](#which-file-of-each-exposure-is-combined) for the overrides). Calibrate and
+  register first, then combine.
 - **Outlier rejection across exposures.** A pixel of a spectrum is masked when it exceeds
   twice the brightest spectrum within 1″ in the other exposures by more than 6σ (cosmic rays
   the per-frame rejection missed). It needs at least four exposures; `--no-reject` turns it off.
@@ -155,7 +159,13 @@ it would otherwise combine wrongly:
 - no `FLAM` in an exposure (pass `--plane skysub` to combine the instrumental plane on purpose);
 - a registered solution sitting in another stage of the exposure;
 - channels or exposures at different stages (`--allow-mixed-stage` overrides, recorded as `OVR_MIX`);
-- a primary header that differs between an exposure's stages (`--allow-header-mismatch`, `OVR_HDR`).
+- a primary header that differs between an exposure's stages (`--allow-header-mismatch`, `OVR_HDR`);
+- several exposures of which any has no registered astrometry (`--allow-unregistered`,
+  `OVR_UREG`). Unregistered fibres sit at the rough header positions, which can be arcseconds
+  off, so the exposures do not line up: sources are smeared or doubled, and the transparency
+  scaling and outlier rejection cannot be trusted. Register the exposures first (CubeViewer,
+  WCS menu). The refraction correction (`--dar`) is never run on unregistered exposures. In
+  the CubeViewer the same case raises a warning that has to be confirmed.
 
 A reduction registered and flux-calibrated before this (FLAM and FIBERWCS in the base files only)
 is brought across with

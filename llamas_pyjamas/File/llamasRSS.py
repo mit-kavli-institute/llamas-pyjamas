@@ -363,6 +363,11 @@ class MixedStageError(RSSStageError):
     """The channels (or exposures) being combined sit at different processing stages."""
 
 
+class UnregisteredError(RSSStageError):
+    """Several exposures were to be combined and at least one has no registered astrometry:
+    its fibres sit at the rough header positions, so the exposures would not line up."""
+
+
 class RegistrationMismatchError(RSSStageError):
     """Another stage of the exposure holds a registered (refined) astrometric solution that the
     file being used lacks. Combining would place its fibres at the rough header positions."""
