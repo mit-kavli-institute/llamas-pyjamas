@@ -140,14 +140,17 @@ def measure_reference_flux(super_rss, sources: Sequence[SkyCoord], *, radius_arc
     return out
 
 
-def transparency_scales(super_rss, *, sources: Optional[Sequence[SkyCoord]] = None, n_sources=2,
-                        radius_arcsec=2.0, band=None, channels=None, reference='median',
+def transparency_scales(super_rss, *, sources: Optional[Sequence[SkyCoord]] = None, n_sources=1,
+                        radius_arcsec=3.0, band=None, channels=None, reference='max',
                         max_scale=3.0) -> Dict[str, float]:
     """Per-exposure photometric scale from the in-field reference source(s).
 
     For each source, scale_e = (reference flux) / (exposure e's aperture flux), with the reference
-    the ``'median'`` (or ``'max'``) of that source's fluxes across exposures. Per-exposure scales
-    are the MEDIAN over sources (robust to one source being partially covered). Returns
+    the ``'max'`` (the clearest exposure, so every scale is >= 1; default) or the ``'median'`` of
+    that source's fluxes across exposures. Per-exposure scales are the MEDIAN over sources.
+    The defaults use the brightest source alone (a faint second source, or one partly off the
+    field in some dithers, drags the median) in a 3 arcsec aperture (wide enough to hold the
+    source's walk with wavelength when the ADC is not correcting). Returns
     ``{exposure_id: scale}`` for :meth:`SuperRSS.apply_scales`. A source measurement with any
     aperture fibre missing is not used (see :func:`measure_reference_flux`); an exposure left with
     no usable measurement raises :class:`TransparencyError` rather than staying at 1.0 while the

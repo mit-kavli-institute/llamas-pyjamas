@@ -66,6 +66,19 @@ def whitelight_floor(wave_min, wave_max):
 # applied afterwards. (RS 2026-12-09: full field must be the pipeline default; was 0.7.)
 COVERAGE_FRAC_MIN = 0.0
 
+# Default Gaussian kernel FWHM (arcsec) per channel for the combine command: the widest kernel at
+# which the noise of neighbouring 0.5" pixels stays uncorrelated in dithered data. The best width
+# depends on the seeing and the dither pattern, so it is a starting point (--fwhm overrides).
+DEFAULT_KERNEL_FWHM = {'blue': 0.75, 'green': 0.65, 'red': 0.65}
+
+
+def default_kernel_fwhm(channels=None):
+    """The default kernel FWHM (arcsec) for a product built from ``channels`` (the widest of
+    theirs; all channels when None)."""
+    chans = [c for c in (channels or DEFAULT_KERNEL_FWHM) if c in DEFAULT_KERNEL_FWHM]
+    return max(DEFAULT_KERNEL_FWHM[c] for c in (chans or DEFAULT_KERNEL_FWHM))
+
+
 # Grid guards: a mis-pointed/mislabelled exposure (wrong OBJECT, garbage RA/DEC, bogus WCS solve)
 # can place fibres degrees away and size the grid across the sky -> an OOM. A LLAMAS field + dithers
 # spans far less than a few arcmin, so fibres beyond MAX_FIELD_RADIUS_ARCSEC of the median centre are
@@ -212,34 +225,9 @@ class CoaddImage:
         return path
 
 
-def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighting='ivar',
-                units='sb', min_coverage=1, center=None, exptime=None, bunit='') -> CoaddImage:
-    """Kernel-weighted co-add of a :class:`~llamas_pyjamas.Combine.superRSS.FibreTable`.
-
-    ``units='sb'`` co-adds surface brightness (value/fibre-area; intensity-conserving mean) for
-    diffuse emission; ``'flux'`` co-adds the flux values directly. ``weighting``: ivar (default) |
-    uniform | exptime. Pixels below ``min_coverage`` fibres are set NaN.
-    """
-    if units == 'sb':
-        x, var = ft.surface_brightness()
-        unit = (bunit or 'value') + '/arcsec2'
-    elif units == 'flux':
-        x, var = np.asarray(ft.value, float), np.asarray(ft.var, float)
-        unit = bunit or 'value'
-    else:
-        raise ValueError(f'unknown units {units!r} (use sb|flux)')
-
-    w = _weights(weighting, var, ft, exptime)
-    good = (np.isfinite(x) & np.isfinite(var) & (var > 0) & np.isfinite(w) & (w > 0)
-            & np.isfinite(ft.ra) & np.isfinite(ft.dec))
-    if not good.any():
-        raise ValueError('no valid fibres to co-add')
-    x, var, w = x[good], var[good], w[good]
-    ra, dec, expo = ft.ra[good], ft.dec[good], ft.exposure[good]
-
-    r, kern = _kernel(kernel, kernel_fwhm, pixscale)
-    wcs, ny, nx, px, py = make_output_grid(ra, dec, pixscale, r, center)
-
+def _accumulate(px, py, x, var, w, r, kern, ny, nx):
+    """Kernel sums of fibres at pixel positions (px, py) on an (ny, nx) grid. Returns the flat
+    arrays (sum W, sum W x, sum W^2 var, number of fibres), W = w * kernel."""
     npix = ny * nx
     sumW = np.zeros(npix)
     sumWX = np.zeros(npix)
@@ -260,12 +248,50 @@ def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighti
             continue
         yy, xx = np.nonzero(inside)                       # indices within the local box
         flat = (y0 + yy) * nx + (x0 + xx)                 # -> flat index into the (ny,nx) grid
-        k = kern(np.sqrt(d2[inside]))
-        W = k * w[i]
+        W = kern(np.sqrt(d2[inside])) * w[i]
         np.add.at(sumW, flat, W)
         np.add.at(sumWX, flat, W * x[i])
         np.add.at(sumW2V, flat, W * W * var[i])
         np.add.at(cov, flat, 1)
+    return sumW, sumWX, sumW2V, cov
+
+
+def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighting='ivar',
+                units='sb', min_coverage=1, center=None, exptime=None, bunit='',
+                grid=None, depth=True) -> CoaddImage:
+    """Kernel-weighted co-add of a :class:`~llamas_pyjamas.Combine.superRSS.FibreTable`.
+
+    ``units='sb'`` co-adds surface brightness (value/fibre-area; intensity-conserving mean) for
+    diffuse emission; ``'flux'`` co-adds the flux values directly. ``weighting``: ivar (default) |
+    uniform | exptime. Pixels below ``min_coverage`` fibres are set NaN. ``grid`` (wcs, ny, nx)
+    puts the image on a given grid instead of one sized to the fibres; ``depth=False`` skips the
+    exposure-depth map (left at zero), for callers that build many images on one grid.
+    """
+    if units == 'sb':
+        x, var = ft.surface_brightness()
+        unit = (bunit or 'value') + '/arcsec2'
+    elif units == 'flux':
+        x, var = np.asarray(ft.value, float), np.asarray(ft.var, float)
+        unit = bunit or 'value'
+    else:
+        raise ValueError(f'unknown units {units!r} (use sb|flux)')
+
+    w = _weights(weighting, var, ft, exptime)
+    good = (np.isfinite(x) & np.isfinite(var) & (var > 0) & np.isfinite(w) & (w > 0)
+            & np.isfinite(ft.ra) & np.isfinite(ft.dec))
+    if not good.any():
+        raise ValueError('no valid fibres to co-add')
+    x, var, w = x[good], var[good], w[good]
+    ra, dec, expo = ft.ra[good], ft.dec[good], ft.exposure[good]
+
+    r, kern = _kernel(kernel, kernel_fwhm, pixscale)
+    if grid is None:
+        wcs, ny, nx, px, py = make_output_grid(ra, dec, pixscale, r, center)
+    else:
+        wcs, ny, nx = grid
+        px, py = (np.asarray(v, float) for v in wcs.world_to_pixel_values(ra, dec))
+
+    sumW, sumWX, sumW2V, cov = _accumulate(px, py, x, var, w, r, kern, ny, nx)
 
     with np.errstate(invalid='ignore', divide='ignore'):
         data = (sumWX / sumW).reshape(ny, nx)
@@ -276,7 +302,7 @@ def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighti
     vmap[below] = np.nan
 
     nexp = np.zeros((ny, nx), dtype=np.int32)
-    for e in np.unique(expo):
+    for e in (np.unique(expo) if depth else ()):
         sel = expo == e
         nexp += _coverage_bool(px[sel], py[sel], r, ny, nx).astype(np.int32)
     nexp[below] = 0
@@ -287,16 +313,29 @@ def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighti
                       bunit=unit, meta=meta)
 
 
-def combine_image(super_rss, wave_min, wave_max, *, channels=None, **kwargs) -> CoaddImage:
+def combine_image(super_rss, wave_min, wave_max, *, channels=None, wave_weight=False,
+                  **kwargs) -> CoaddImage:
     """Convenience: collapse a SuperRSS over a wavelength window and co-add it into an image.
 
     ``bunit`` defaults to the SuperRSS plane's unit; everything else is passed to
-    :func:`coadd_image`. This is the broadband / narrowband SB image view."""
+    :func:`coadd_image`. This is the broadband / narrowband SB image view.
+
+    ``wave_weight`` weights the band sum along wavelength by the inverse of the typical variance
+    at each wavelength (:func:`~llamas_pyjamas.Combine.superRSS.wave_weighted`), which
+    down-weights sky lines; the effective wavelength is recorded as LAMEFF."""
+    info = {}
+    if wave_weight:
+        from llamas_pyjamas.Combine.superRSS import wave_weighted
+        super_rss, info = wave_weighted(super_rss, wave_min, wave_max, channels)
     ft = super_rss.collapse_band(wave_min, wave_max, channels=channels)
     kwargs.setdefault('bunit', super_rss.bunit)
     img = coadd_image(ft, **kwargs)
     img.meta['FIELD'] = super_rss.field
     img.meta['WAVEMIN'] = float(wave_min)
     img.meta['WAVEMAX'] = float(wave_max)
+    if info:
+        img.meta['WAVEWGT'] = True
+        img.meta['LAMEFF'] = round(info['LAMEFF'], 1)
+        img.meta['WIDEFF'] = round(info['WIDEFF'], 1)
     img.meta.update(super_rss.provenance())               # PLANE, RSSSTAGE, OVR_*
     return img
