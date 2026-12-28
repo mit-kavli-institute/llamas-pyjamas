@@ -249,6 +249,12 @@ class ElementPicker(QObject):
             label = f'{len(members)} fibres'
             spectra = combine(individual, label=label, mode='sum')
             status = f"{label} summed — {', '.join(s.channel for s in spectra)}"
+            errors = getattr(self._scene, 'aperture_errors', None)
+            if errors is not None and not self._accumulate and self._radius_pix > 0:
+                try:                                   # a circular aperture of a stacked cube
+                    spectra = errors(spectra, x_pix, y_pix, self._radius_pix)
+                except Exception as exc:               # noqa: BLE001 - the spectrum still shows
+                    logger.warning('aperture error not computed: %s', exc)
             if self._accumulate:
                 status += ' (click to add/remove, Clear to reset)'
 

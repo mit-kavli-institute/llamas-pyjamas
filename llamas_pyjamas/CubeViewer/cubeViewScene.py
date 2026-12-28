@@ -76,6 +76,9 @@ class Spectrum:
     #: False when there is no instrumental (counts) plane -- e.g. a stacked cube built only from the
     #: calibrated (FLAM) plane, where ``flux`` mirrors ``flam``. Lets the panel grey out "Counts".
     has_counts: bool = True
+    #: 1-sigma error on the units of ``flux`` (and ``flam``), same length as ``wave``; None when
+    #: the scene cannot give one. Set for aperture spectra of a stacked cube.
+    error: Optional[np.ndarray] = None
     #: Labels of combined members that had no good sample at all (set by :func:`combine`); a
     #: complete-coverage sum over them is empty, so callers can name the culprits.
     empty_members: Tuple[str, ...] = ()

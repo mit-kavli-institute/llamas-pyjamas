@@ -71,6 +71,9 @@ class CoaddCubeScene(SpectralScene):
         _covfracs = [c.meta.get('COVFRAC') for c in self._cubes.values()
                      if c.meta.get('COVFRAC') is not None]
         self.coverage_frac = float(_covfracs[0]) if _covfracs else 0.0
+        #: weight the white light along wavelength by 1 / (typical variance of each plane)
+        self.wave_weight = False
+        self._fibre_median: Dict[str, np.ndarray] = {}    # cache for aperture_errors
         self.keys: List[Tuple[int, int]] = list(zip(*np.nonzero(self._coverage > 0)))
 
     def _step(self) -> float:
@@ -86,6 +89,7 @@ class CoaddCubeScene(SpectralScene):
     def collapse(self, wave_min: float, wave_max: float,
                  channels: Optional[Sequence[str]] = None) -> Tuple[np.ndarray, object, Dict]:
         imgs, contrib = [], {}
+        wsum = wlam = 0.0
         for c in (channels or self.channels):
             if c not in self._cubes:
                 continue
@@ -93,8 +97,26 @@ class CoaddCubeScene(SpectralScene):
             sl = (cube.wave >= wave_min) & (cube.wave <= wave_max)
             if not sl.any():
                 continue
-            with np.errstate(invalid='ignore'):
-                im = np.nanmean(np.where(np.isfinite(cube.data[sl]), cube.data[sl], np.nan), axis=0)
+            planes = np.where(np.isfinite(cube.data[sl]), cube.data[sl], np.nan)
+            with np.errstate(invalid='ignore', divide='ignore'):
+                if self.wave_weight:
+                    # one weight per plane, 1 / (median variance over the spaxels): sky lines
+                    # and the low-sensitivity channel ends count for less, and the bandpass is
+                    # the same at every spaxel
+                    med = np.nanmedian(np.where(np.isfinite(cube.var[sl]) & (cube.var[sl] > 0),
+                                                cube.var[sl], np.nan).reshape(planes.shape[0], -1),
+                                       axis=1)
+                    wt = np.where(np.isfinite(med) & (med > 0), 1.0 / med, 0.0)
+                    if (wt > 0).any():
+                        wt = wt / wt[wt > 0].mean()
+                        w3 = np.where(np.isfinite(planes), wt[:, None, None], 0.0)
+                        im = np.nansum(planes * w3, axis=0) / w3.sum(axis=0)
+                        wsum += float(wt.sum())
+                        wlam += float((wt * cube.wave[sl]).sum())
+                    else:
+                        im = np.nanmean(planes, axis=0)
+                else:
+                    im = np.nanmean(planes, axis=0)
             imgs.append(im)
             contrib[c] = int(np.isfinite(im).sum())
         if not imgs:
@@ -110,6 +132,9 @@ class CoaddCubeScene(SpectralScene):
         meta = {'contributions': contrib, 'WAVEMIN': (float(wave_min), 'A'),
                 'WAVEMAX': (float(wave_max), 'A'), 'WCSFRAME': ('sky', 'Combined cube white light'),
                 'COVFRAC': (float(self.coverage_frac), 'min NEXP frac shown in white light')}
+        if wsum > 0:
+            meta['WAVEWGT'] = (True, 'weighted along wavelength by 1/variance')
+            meta['LAMEFF'] = (round(wlam / wsum, 1), 'effective wavelength (A)')
         return img, self.cube.wcs.celestial, meta
 
     def _spaxel(self, x_pix: float, y_pix: float) -> Optional[Tuple[int, int]]:
@@ -157,6 +182,30 @@ class CoaddCubeScene(SpectralScene):
                 if (iy - cy) ** 2 + (ix - cx) ** 2 <= radius_pix ** 2 and self._coverage[iy, ix] > 0:
                     out.append((iy, ix))
         out.sort(key=lambda e: (e[0] - cy) ** 2 + (e[1] - cx) ** 2)
+        return out
+
+    def aperture_errors(self, spectra, x_pix: float, y_pix: float, radius_pix: float):
+        """Give the aperture spectra of a circular aperture at a DS9 pixel their 1-sigma error
+        from the fibres in the aperture (:func:`Combine.spectrum.aperture_error`): neighbouring
+        spaxels share fibres, so the cube variance summed over the aperture is too small.
+        Without the super-RSS the spectra are returned as they are."""
+        if self.super_rss is None or radius_pix <= 0:
+            return spectra
+        import dataclasses
+        from llamas_pyjamas.Combine.spectrum import aperture_error, fibre_medians
+        ra, dec = (float(v) for v in
+                   self.cube.wcs.celestial.pixel_to_world_values(x_pix - 1, y_pix - 1))
+        out = []
+        for sp in spectra:
+            if sp.channel not in self.super_rss.channels:
+                out.append(sp)
+                continue
+            if sp.channel not in self._fibre_median:
+                self._fibre_median[sp.channel] = fibre_medians(self.super_rss, sp.channel)
+            err = aperture_error(self.super_rss, sp.channel, ra, dec, sp.wave, sp.flux,
+                                 radius_arcsec=radius_pix * self._pixscale,
+                                 fibre_median=self._fibre_median[sp.channel])
+            out.append(dataclasses.replace(sp, error=err))
         return out
 
     def marker_region(self, x_pix: float, y_pix: float) -> str:
@@ -331,6 +380,10 @@ class CoaddCubeScene(SpectralScene):
                 meta['RSSSTAGE'] = str(hdr['RSSSTAGE'])
             if 'EXCLCAM' in hdr:                           # cameras left out at combine time
                 meta['EXCLCAM'] = str(hdr['EXCLCAM'])
+            for key in ('DWGTCAM', 'DWGTFAC', 'XOVERTRM', 'OUTLREJ', 'DARCORR', 'DARNSLC',
+                        'DARLREF', 'KERNFWHM'):         # how the stack was prepared
+                if key in hdr:
+                    meta[key] = hdr[key]
             return CoaddCube(data=data, var=var, wave=wave, coverage=cov, nexp=nexp,
                              wcs=WCS(hdr), bunit=hdr.get('BUNIT', ''), meta=meta)
 
@@ -373,11 +426,18 @@ class CoaddCubeScene(SpectralScene):
             sr = build_super_rss(paths, plane=ref_cube.meta.get('PLANE') or 'auto', stage=None,
                                  check_stages=False, allow_mixed_stage=True,
                                  exclude_cameras=ref_cube.meta.get('EXCLCAM') or None)
+            if ref_cube.meta.get('XOVERTRM'):             # and the rest of its preparation
+                sr.trim_crossover(float(ref_cube.meta['XOVERTRM']))
             try:                                          # match the combine's photometric scaling
                 sr.apply_scales(transparency_scales(sr))
             except Exception as exc:                      # noqa: BLE001
                 # Same data and rule as the original combine, which then also ran unscaled.
                 logger.warning('transparency scaling skipped on rebuild: %s', exc)
+            if ref_cube.meta.get('DWGTCAM'):
+                sr.downweight_cameras(str(ref_cube.meta['DWGTCAM']),
+                                      float(ref_cube.meta.get('DWGTFAC') or 1.0e4))
+            if ref_cube.meta.get('OUTLREJ'):
+                sr.reject_outliers()
             return sr
         except Exception as exc:                          # noqa: BLE001
             logger.warning('super-RSS rebuild failed (%s); cube-space extraction only', exc)

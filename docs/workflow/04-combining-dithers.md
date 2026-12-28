@@ -52,20 +52,35 @@ options dialog appears:
 | Option | Meaning | Default |
 |--------|---------|---------|
 | **Kernel** | spatial gridding kernel shape (`gaussian` / `tophat`) | gaussian |
-| **Kernel FWHM** | the gridding scale (see box below) | 0.9″ |
+| **Kernel width** | the gridding scale (see box below): per channel, or one width for all | per channel (blue 0.75″, green and red 0.65″) |
 | **Pixel scale** | output spaxel size | 0.5″ |
 | **Units** | `sb` (surface brightness, for diffuse emission) or `flux` (per spaxel) | sb |
 | **Weighting** | `ivar` (inverse-variance), `uniform`, or `exptime` | ivar |
+| **Min coverage** | white-light floor, as a fraction of the deepest coverage (the cube keeps the full field) | 0 |
+| **Outliers** | mask pixels bright in one exposure and absent from the others | on |
+| **Dichroic crossover** | mask green redward and red blueward of 6950 Å | on |
+| **Atmospheric refraction** | measure and correct the refraction of each exposure (data without a working ADC) | off |
+| **Down-weight cameras** | e.g. `green:2B`: kept, but only fills where no other camera covers | none |
+| **Exclude cameras** | e.g. `green:2B`: left out altogether | none |
 
 It then builds a cube for **every** channel on one shared grid, opens it, and saves the cubes to
 `reduced/combined/`. From there the whole spectrum is available at each spaxel, and the
-[Extraction](05-science-products.md) and narrowband tools work directly.
+[Extraction](05-science-products.md) and narrowband tools work directly. The lower options are
+the same steps the command line takes ([below](#what-the-command-does-to-a-stack-by-default)).
+
+Two things follow on a combined cube. The **1/variance** box beside the channel boxes weights the
+white-light image along wavelength by the inverse of each plane's typical variance, which
+down-weights sky lines; the effective wavelength is shown in the status bar. And the spectrum of
+a circular aperture (Radius > 0) is drawn with a gray 1σ error curve, computed from the fibres in
+the aperture (see [below](#errors-of-aperture-spectra-from-a-cube)); it needs the exposures'
+RSS files, so a cube opened without them shows no error.
 
 > **About the kernel FWHM.** The gridding kernel fills the inter-lenslet gaps and lands the irregular
 > dithered fibres on a regular grid — but it also *softens the rendered image* (effective image PSF ≈
-> √(source² + kernel²)). Use ~0.9″ for faint **diffuse** emission (it acts as a near-matched filter);
-> drop to ~0.5–0.6″ for a **sharper** view of compact structure, at the cost of more holes/noise in
-> shallow-coverage regions. This kernel affects only the rendered cube/image — the point-source
+> √(source² + kernel²)). The per-channel defaults are the widths at which the noise of neighbouring
+> pixels stayed uncorrelated in dithered data. Untick the box to set one width: ~0.9″ for faint
+> **diffuse** emission (it acts as a near-matched filter), or ~0.5″ for a **sharper** view of compact
+> structure, at the cost of more holes/noise in shallow-coverage regions. This kernel affects only the rendered cube/image — the point-source
 > [optimal extraction](05-science-products.md) works in fibre space and is **not** softened by it.
 
 ## Doing it from the command line

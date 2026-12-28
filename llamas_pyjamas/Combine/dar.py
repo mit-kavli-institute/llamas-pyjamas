@@ -127,15 +127,28 @@ def measure_track(super_rss, sources) -> Optional[dict]:
                 ch=np.array([p[4] for p in pts]), keep=keep)
 
 
-def measure_tracks(super_rss, sources: Sequence) -> Dict[str, Optional[dict]]:
+def measure_tracks(super_rss, sources: Sequence, *, exclude_cameras=None
+                   ) -> Dict[str, Optional[dict]]:
     """{exposure_id: track or None} for every exposure of ``super_rss`` (see
-    :func:`measure_track`). ``super_rss`` should hold every channel there is, with untrustworthy
-    cameras excluded; ``sources`` are the reference sources (SkyCoords or (ra, dec) in deg)."""
+    :func:`measure_track`). ``super_rss`` should hold every channel there is; ``sources`` are
+    the reference sources (SkyCoords or (ra, dec) in deg). ``exclude_cameras`` (e.g.
+    ``'green:2B'``) leaves cameras out of the centroids without changing ``super_rss``: use it
+    for cameras that are kept in the stack but not trusted, such as down-weighted ones."""
+    from llamas_pyjamas.Combine.superRSS import parse_cameras
+    out = parse_cameras(exclude_cameras)
+
+    def rows(c, st, k):
+        sel = st.exposure == k
+        for ch, side in out:
+            if ch == c and st.benchside is not None:
+                sel = sel & (st.benchside != side)
+        return sel
+
     tracks: Dict[str, Optional[dict]] = {}
     for k, e in enumerate(super_rss.exposures):
         one = dataclasses.replace(super_rss, channels={
-            c: _subselect(st, st.exposure == k) for c, st in super_rss.channels.items()
-            if (st.exposure == k).any()})
+            c: _subselect(st, rows(c, st, k)) for c, st in super_rss.channels.items()
+            if rows(c, st, k).any()})
         t = measure_track(one, sources)
         tracks[e.exposure_id] = t
         if t is None:

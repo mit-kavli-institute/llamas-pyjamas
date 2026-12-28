@@ -259,8 +259,17 @@ def measure_dar(super_rss, ra, dec, *, radius_arcsec=3.0, channels=None, nbins=1
     return DARModel(float(ax), float(bx), float(ay), float(by), lam0, ra0=ra, dec0=dec)
 
 
+def fibre_medians(super_rss, channel):
+    """Median flux of every fibre of ``channel`` over its good pixels (NaN with fewer than
+    100): where the sources are, for :func:`aperture_error`."""
+    st = super_rss.channels[channel]
+    good = ~st.mask & np.isfinite(st.flux) & np.isfinite(st.var)
+    return np.array([np.median(st.flux[k][good[k]]) if good[k].sum() > 100 else np.nan
+                     for k in range(st.n_fibres)])
+
+
 def aperture_error(super_rss, channel, ra, dec, wave, spectrum, *, radius_arcsec=2.0,
-                   centroid_radius_arcsec=3.0):
+                   centroid_radius_arcsec=3.0, fibre_median=None):
     """1-sigma error of a spectrum summed over an aperture of a stacked cube, from the fibres.
 
     A cube pixel is built from the fibres within the co-add kernel, so neighbouring pixels share
@@ -276,7 +285,9 @@ def aperture_error(super_rss, channel, ra, dec, wave, spectrum, *, radius_arcsec
 
     one constant ``c`` for the channel, which puts the fibre sums on the scale of the stacked
     spectrum. ``wave`` and ``spectrum`` are the cube's wavelength axis and the aperture
-    spectrum. Wavelengths that some exposure's aperture does not cover completely are NaN."""
+    spectrum. Wavelengths that some exposure's aperture does not cover completely are NaN.
+    ``fibre_median`` (:func:`fibre_medians`) can be passed in by a caller that asks for many
+    apertures of one stack."""
     st = super_rss.channels[channel]
     wave = np.asarray(wave, float)
     spectrum = np.asarray(spectrum, float)
@@ -286,9 +297,7 @@ def aperture_error(super_rss, channel, ra, dec, wave, spectrum, *, radius_arcsec
     y = (st.dec - dec) * 3600.0
     placed = np.isfinite(x) & np.isfinite(y)
     good = ~st.mask & np.isfinite(st.flux) & np.isfinite(st.var)
-    with np.errstate(invalid='ignore'):
-        med = np.array([np.median(st.flux[k][good[k]]) if good[k].sum() > 100 else np.nan
-                        for k in range(st.n_fibres)])
+    med = fibre_medians(super_rss, channel) if fibre_median is None else fibre_median
     vtot = np.zeros(wave.size)
     ftot = np.zeros(wave.size)
     nexp = np.zeros(wave.size)
