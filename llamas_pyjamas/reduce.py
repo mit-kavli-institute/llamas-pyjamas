@@ -4009,7 +4009,7 @@ def main(config_path):
             print("="*60)
             try:
                 from llamas_pyjamas.Combine import empiricalSky2D as _e2
-                _ech = config.get('sky_empirical_channels', ('red', 'green', 'blue'))
+                _ech = config.get('sky_empirical_channels', _e2.DEFAULT_CHANNELS)
                 if isinstance(_ech, str):
                     _ech = tuple(c.strip().lower() for c in _ech.split(',') if c.strip())
                 _emethod = os.environ.get('LLAMAS_EXTRACT_METHOD', DEFAULT_EXTRACTION_METHOD)
@@ -4028,8 +4028,7 @@ def main(config_path):
                     _sky_by_member = _e2.build_field_empirical_sky(
                         _members, _fld['donors'], final_trace_dir,
                         method=_emethod, channels=_ech,
-                        min_blank=int(config.get('sky_empirical_min_blank', _e2.MIN_BLANK)),
-                        blank_frac=float(config.get('sky_empirical_blank_frac', _e2.BLANK_FRAC)))
+                        min_blank=int(config.get('sky_empirical_min_blank', _e2.MIN_BLANK)))
                     _e2.save_field_empirical_sky(_sky_by_member, extraction_path, _science_stem)
                 print("Empirical 2D sky sidecars written to extraction directory.")
             except Exception as _e2_exc:                        # never fatal -> fall back to bspline

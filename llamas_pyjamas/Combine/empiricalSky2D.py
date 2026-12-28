@@ -56,6 +56,7 @@ def _load_trace(trace_dir, color, bench, side):
 
 
 BLANK_NSIG = 5.0     # a dither is not blank for a fibre this many x the scatter above its faint level
+DEFAULT_CHANNELS = ('red',)   # the OH residuals this removes are a red-channel problem
 
 
 def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
@@ -170,7 +171,7 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
 
 
 def subtract_field_2d(frame_files, trace_dir, out_dir=None, suffix='_EMPSKY2D',
-                      channels=('red', 'green', 'blue'), min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
+                      channels=DEFAULT_CHANNELS, min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Build + subtract the 2D empirical sky for a field. frame_files are the field's per-dither
     bias+flat-corrected 2D MEFs (same detector layout). Writes one sky-subtracted MEF per dither
     (SCI = 2D_frame - empirical_sky) for re-extraction. Non-destructive (new files). Returns paths."""
@@ -319,7 +320,7 @@ def group_fields(frame_files, min_frames=MIN_FIELD_FRAMES, sep_arcsec=FIELD_SEP_
 
 
 def build_field_empirical_sky(member_files, donor_files, trace_dir, method='horne',
-                              channels=('red', 'green', 'blue'),
+                              channels=DEFAULT_CHANNELS,
                               min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Per-member empirical sky, EXTRACTED with the pipeline aperture.
 

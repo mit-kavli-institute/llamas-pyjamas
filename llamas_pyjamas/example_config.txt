@@ -345,10 +345,11 @@ sky_pedestal_scope = template         # 'template' (recommended): per-camera flo
 # Opt-in. Builds each fibre's sky from its blank dithers on the 2D frames and uses it
 # as the base SKY; the stages below then refine the residual. Needs >= 2 dithers of a field.
 sky_empirical_2d = false              # master switch for the empirical 2D sky base
-# sky_empirical_channels = red,green,blue   # channels to build the empirical sky for
+# sky_empirical_channels = red       # channels to build the empirical sky for (default red only: the OH
+#                                    # residuals it removes are a red-channel problem, and a fibre that holds
+#                                    # a source in most dithers loses part of the source to its own sky)
 # sky_empirical_min_frames = 5        # fields thinner than this borrow nearest-in-time frames as blank donors
 # sky_empirical_min_blank = 3         # min blank dithers per fibre to build its empirical sky
-# sky_empirical_blank_frac = 0.6      # fraction of dithers (faintest, per fibre) treated as blank sky
 
 # --- pkl-domain (xshift) OH sky-line refinement (Sky/skyLineRefine.py) ---
 sky_line_refine = true                # [standard setup] per-line OH refinement in the xshift domain;
