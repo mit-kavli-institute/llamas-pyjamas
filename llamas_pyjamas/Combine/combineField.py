@@ -95,6 +95,39 @@ def _band(super_rss, args) -> tuple:
     return lo2, hi
 
 
+def _dar_tracks(paths, args):
+    """{exposure_id: DAR track} for --dar, or None when there is no source to measure it on.
+
+    The tracks are fit across every channel of each exposure, whatever --channels asks for,
+    with the excluded and the down-weighted cameras left out and the crossover trimmed. The
+    sources are --scale-source, else the two brightest in green."""
+    from llamas_pyjamas.Combine.dar import measure_tracks
+    from llamas_pyjamas.Combine.transparency import find_reference_sources
+    out = (args.exclude_camera or []) + (args.downweight_camera or [])
+    sr = build_super_rss(paths, plane=args.plane, channels=None,
+                         reject_bad_fibres=not args.keep_bad_fibres, stage=args.stage,
+                         allow_mixed_stage=args.allow_mixed_stage,
+                         allow_header_mismatch=args.allow_header_mismatch,
+                         exclude_cameras=out or None)
+    if not args.keep_crossover:
+        sr.trim_crossover()
+    if args.scale_source:
+        sources = [(r, d) for r, d in args.scale_source]
+    else:
+        sources = find_reference_sources(sr, n=2, channels=['green'] if 'green' in sr.channels
+                                         else None)
+    if not sources:
+        logger.warning('--dar: no reference source to measure the refraction on; products are '
+                       'NOT corrected')
+        return None
+    tracks = measure_tracks(sr, sources)
+    if not any(t is not None for t in tracks.values()):
+        logger.warning('--dar: the refraction could not be measured in any exposure; products '
+                       'are NOT corrected')
+        return None
+    return tracks
+
+
 def _write_png(img, path):
     import matplotlib
     matplotlib.use('Agg')
@@ -186,6 +219,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                    help='weight the image along wavelength by the inverse of the typical '
                         'variance at each wavelength (down-weights sky lines); the effective '
                         'wavelength is recorded as LAMEFF. Images only.')
+    p.add_argument('--dar', action='store_true',
+                   help='correct differential atmospheric refraction: the walk of the sources '
+                        'with wavelength is measured in every exposure from the reference '
+                        'source(s) across all channels and each fibre is moved back by it '
+                        '(for data taken without a working ADC); recorded as DARCORR')
     p.add_argument('--scale-transparency', action='store_true',
                    help='scale exposures to the clearest one via the in-field point source(s)')
     p.add_argument('--scale-radius', type=float, default=3.0,
@@ -209,7 +247,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     from llamas_pyjamas.File.llamasRSS import RSSStageError
     from llamas_pyjamas.Combine.superRSS import MissingFluxCalibrationError
     from llamas_pyjamas.Combine.transparency import TransparencyError
+    tracks = None
     try:
+        if args.dar:
+            tracks = _dar_tracks(paths, args)
         sr = build_super_rss(paths, plane=args.plane, channels=args.channels,
                              reject_bad_fibres=not args.keep_bad_fibres, stage=args.stage,
                              sky_penalty=args.sky_penalty,
@@ -246,9 +287,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         from llamas_pyjamas.Combine.cube import combine_cube
         chan = args.channels[0] if args.channels else 'green'
         fwhm = args.fwhm if args.fwhm is not None else default_kernel_fwhm([chan])
-        cube = combine_cube(sr, chan, dwave=args.dwave, units=args.units, weighting=args.weight,
-                            kernel=args.kernel, kernel_fwhm=fwhm, pixscale=args.pixscale,
-                            min_coverage=args.min_coverage)
+        kw = dict(dwave=args.dwave, units=args.units, weighting=args.weight, kernel=args.kernel,
+                  kernel_fwhm=fwhm, pixscale=args.pixscale, min_coverage=args.min_coverage)
+        if tracks:
+            from llamas_pyjamas.Combine.dar import dar_cube
+            cube = dar_cube(sr, chan, tracks, **kw)
+        else:
+            cube = combine_cube(sr, chan, **kw)
         out = args.out or os.path.join(combined_dir(paths, create=True),
                                        f'{sr.field or "field"}_cube_{chan}.fits')
         cube.write(out)
@@ -267,7 +312,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     img = combine_image(sr, lo, hi, channels=args.channels, units=args.units,
                         weighting=args.weight, kernel=args.kernel, kernel_fwhm=fwhm,
                         pixscale=args.pixscale, min_coverage=args.min_coverage,
-                        wave_weight=args.wave_weight)
+                        wave_weight=args.wave_weight, dar_tracks=tracks)
     if args.wave_weight:
         logger.info('weighted along wavelength: effective wavelength %.0f A, effective width '
                     '%.0f A', img.meta['LAMEFF'], img.meta['WIDEFF'])

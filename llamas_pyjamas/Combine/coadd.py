@@ -314,7 +314,7 @@ def coadd_image(ft, *, pixscale=0.5, kernel='gaussian', kernel_fwhm=0.9, weighti
 
 
 def combine_image(super_rss, wave_min, wave_max, *, channels=None, wave_weight=False,
-                  **kwargs) -> CoaddImage:
+                  dar_tracks=None, **kwargs) -> CoaddImage:
     """Convenience: collapse a SuperRSS over a wavelength window and co-add it into an image.
 
     ``bunit`` defaults to the SuperRSS plane's unit; everything else is passed to
@@ -322,7 +322,9 @@ def combine_image(super_rss, wave_min, wave_max, *, channels=None, wave_weight=F
 
     ``wave_weight`` weights the band sum along wavelength by the inverse of the typical variance
     at each wavelength (:func:`~llamas_pyjamas.Combine.superRSS.wave_weighted`), which
-    down-weights sky lines; the effective wavelength is recorded as LAMEFF."""
+    down-weights sky lines; the effective wavelength is recorded as LAMEFF. ``dar_tracks``
+    ({exposure_id: track}, from :func:`llamas_pyjamas.Combine.dar.measure_tracks`) moves every
+    fibre back along its exposure's refraction track, wavelength slice by slice."""
     info = {}
     if wave_weight:
         from llamas_pyjamas.Combine.superRSS import wave_weighted
@@ -330,6 +332,10 @@ def combine_image(super_rss, wave_min, wave_max, *, channels=None, wave_weight=F
     ft = super_rss.collapse_band(wave_min, wave_max, channels=channels)
     kwargs.setdefault('bunit', super_rss.bunit)
     img = coadd_image(ft, **kwargs)
+    if dar_tracks and any(t is not None for t in dar_tracks.values()):
+        from llamas_pyjamas.Combine.dar import dar_image
+        img = dar_image(super_rss, wave_min, wave_max, dar_tracks, img, channels=channels,
+                        **kwargs)
     img.meta['FIELD'] = super_rss.field
     img.meta['WAVEMIN'] = float(wave_min)
     img.meta['WAVEMAX'] = float(wave_max)
