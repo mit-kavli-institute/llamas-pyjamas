@@ -947,13 +947,17 @@ def plot_fibermap(outpath: str)-> None:
     plt.show()
 
 
-def fibermap_table()-> Table:
+def fibermap_table(outfile: str = 'LLAMAS_FiberMap_rev04.dat')-> Table:
     """
     Generates a fiber map table for the LLAMAS instrument and writes it to a file.
     The function creates a table with columns: 'bench', 'fiber', 'xindex', 'yindex', 'xpos', and 'ypos'.
     It populates the table with fiber positions for both A and B sides of the instrument, using the FiberMap function
     to get the x and y indices for each fiber. The y position is adjusted by the sine of 60 degrees.
-    The table is then written to a file named 'LLAMAS_FiberMap_rev02_updated.dat' in fixed-width ASCII format.
+    The table is then written to ``outfile`` in fixed-width ASCII format: by default
+    'LLAMAS_FiberMap_rev04.dat' in the current folder. This reproduces LUT/LLAMAS_FiberMap_rev04.dat,
+    the map the pipeline reads; copy the file into LUT/ to put a regenerated map into use.
+    Args:
+        outfile: path of the table to write.
     Returns:
         astropy.table.Table: The populated fiber map table.
     """
@@ -998,7 +1002,7 @@ def fibermap_table()-> Table:
         ix, iy = FiberMap('4B',ifib)
         fiber_table.add_row(['4B',int(297-ifib),ix,iy,ix,iy*np.sin(60*np.pi/180)])
 
-    fiber_table.write('LLAMAS_FiberMap_rev03.dat', format='ascii.fixed_width', overwrite=True)
+    fiber_table.write(outfile, format='ascii.fixed_width', overwrite=True)
         
     return(fiber_table)
     
