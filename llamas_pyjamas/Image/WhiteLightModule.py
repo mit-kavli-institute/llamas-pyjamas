@@ -826,7 +826,7 @@ def plot_fibermap(outpath: str)-> None:
     fibernum_a = np.arange(298)
     fibernum_b = np.arange(300)
 
-    fs = 4
+    fs = 2.5
     for fiber in fibernum_a:
         x, y = FiberMap_LUT('1A', int(fiber))
         ax.text(x, y, f'{fiber}', fontsize=fs, horizontalalignment='center',verticalalignment='center', color='k')
@@ -868,7 +868,7 @@ def plot_fibermap(outpath: str)-> None:
     ax.text(49,34.5,"2A")
     ax.text(49,39.5,"1A")
 
-    fs = 8
+    fs = 5
 
     ax.text(52.25, 40.5, "R-1", fontsize=fs)
     ax.text(52.25, 39.5, "G-2", fontsize=fs)
@@ -902,13 +902,43 @@ def plot_fibermap(outpath: str)-> None:
     ax.text(52.25, 17.5, "G-23", fontsize=fs)
     ax.text(52.25, 16.5, "B-24", fontsize=fs)
 
-    ax.annotate('', xy=(73,20), xytext=(60,20),
-            arrowprops=dict(facecolor='blue', edgecolor='blue', arrowstyle='->', lw=2))
+    # Sky orientation at the DEFAULT rotator angle. The telescope adds a 180 deg rotation when it
+    # slews south of the zenith (Dec < -29 deg at Las Campanas) and does not record it in the
+    # header. East is a quarter turn clockwise from North on this map in both cases. A rotator
+    # angle chosen by the observer turns both arrows by the same amount.
+    def compass(x0, y0, north, east, label, drop):
+        # By convention the North arrow is half again as long as the East arrow
+        for (dx, dy), name, arm in ((north, 'N', 6.0), (east, 'E', 4.0)):
+            ax.annotate('', xy=(x0 + arm * dx, y0 + arm * dy), xytext=(x0, y0),
+                        arrowprops=dict(facecolor='blue', edgecolor='blue', arrowstyle='->', lw=1.5))
+            ax.text(x0 + (arm + 1.3) * dx, y0 + (arm + 1.3) * dy, name, fontsize=8,
+                    ha='center', va='center')
+        ax.text(66, y0 - drop, label, fontsize=5, ha='center', va='top', linespacing=1.0)
 
-    ax.annotate('', xy=(60,25), xytext=(60,20),
-            arrowprops=dict(facecolor='blue', edgecolor='blue', arrowstyle='->', lw=2))
-    ax.text(71, 15.5, "N", fontsize=12)
-    ax.text(60, 27, "E", fontsize=12)
+    ax.text(66, 44.5, 'Sky orientation at the\ndefault rotator angle', fontsize=6.5,
+            ha='center', va='top')
+    compass(69, 31, (-1, 0), (0, 1), 'Dec > $-29^\\circ$ (north of zenith)', drop=1.5)
+    compass(63, 13, (1, 0), (0, -1), 'Dec < $-29^\\circ$ (south of zenith)', drop=7.0)
+
+    # Dead fibres (zero-based fibre numbers, as everywhere in the pipeline)
+    for bench, fiber in (('2A', 270), ('2B', 49)):
+        x, y = FiberMap_LUT(bench, fiber)
+        ax.plot(x, y, 's', ms=4.5, mfc=(1, 0, 0, 0.3), mec='red', mew=0.4)
+    ax.plot(58.5, 21.5, 's', ms=4.5, mfc=(1, 0, 0, 0.3), mec='red', mew=0.4)
+    ax.text(59.7, 21.5, 'dead fiber (2A 270, 2B 49)', fontsize=5, va='center')
+
+    # Axes in arcseconds from fibre 4B 296. The map is in units of the fibre pitch (0.75 arcsec);
+    # only the tick labels change, so everything drawn above stays in map units.
+    pitch = 0.75
+    xz, yz = FiberMap_LUT('4B', 296)
+    step = 10.0 / pitch
+    ax.set_xticks(xz + step * np.arange(np.ceil((-2 - xz) / step), np.floor((75 - xz) / step) + 1))
+    ax.set_yticks(yz + step * np.arange(np.ceil((-2 - yz) / step), np.floor((47 - yz) / step) + 1))
+    ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f'{(v - xz) * pitch:.0f}'))
+    ax.yaxis.set_major_formatter(plt.FuncFormatter(lambda v, _: f'{(v - yz) * pitch:.0f}'))
+    ax.tick_params(labelsize=7)
+    ax.set_xlabel('arcsec from pointing center', fontsize=7)
+    ax.set_ylabel('arcsec from pointing center', fontsize=7)
 
     plt.title("LLAMAS IFU Fiber to slit / FITS extension mapping (Rev 04)")
 
@@ -917,13 +947,17 @@ def plot_fibermap(outpath: str)-> None:
     plt.show()
 
 
-def fibermap_table()-> Table:
+def fibermap_table(outfile: str = 'LLAMAS_FiberMap_rev04.dat')-> Table:
     """
     Generates a fiber map table for the LLAMAS instrument and writes it to a file.
     The function creates a table with columns: 'bench', 'fiber', 'xindex', 'yindex', 'xpos', and 'ypos'.
     It populates the table with fiber positions for both A and B sides of the instrument, using the FiberMap function
     to get the x and y indices for each fiber. The y position is adjusted by the sine of 60 degrees.
-    The table is then written to a file named 'LLAMAS_FiberMap_rev02_updated.dat' in fixed-width ASCII format.
+    The table is then written to ``outfile`` in fixed-width ASCII format: by default
+    'LLAMAS_FiberMap_rev04.dat' in the current folder. This reproduces LUT/LLAMAS_FiberMap_rev04.dat,
+    the map the pipeline reads; copy the file into LUT/ to put a regenerated map into use.
+    Args:
+        outfile: path of the table to write.
     Returns:
         astropy.table.Table: The populated fiber map table.
     """
@@ -968,7 +1002,7 @@ def fibermap_table()-> Table:
         ix, iy = FiberMap('4B',ifib)
         fiber_table.add_row(['4B',int(297-ifib),ix,iy,ix,iy*np.sin(60*np.pi/180)])
 
-    fiber_table.write('LLAMAS_FiberMap_rev03.dat', format='ascii.fixed_width', overwrite=True)
+    fiber_table.write(outfile, format='ascii.fixed_width', overwrite=True)
         
     return(fiber_table)
     
@@ -1685,7 +1719,7 @@ def plot_spaxelmap(outpath: str)-> None:
     ax.legend(handles=legend_handles, loc='upper right', framealpha=0.7)
     
     # Extension labels - scale positions by spatial pitch
-    fs = 8
+    fs = 5
     ax.text(52.25 * SPAXEL_PITCH, 40.5 * SPAXEL_PITCH, "R-1", fontsize=fs)
     ax.text(52.25 * SPAXEL_PITCH, 39.5 * SPAXEL_PITCH, "G-2", fontsize=fs)
     ax.text(52.25 * SPAXEL_PITCH, 38.5 * SPAXEL_PITCH, "B-3", fontsize=fs)

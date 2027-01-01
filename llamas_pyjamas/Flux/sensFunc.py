@@ -292,10 +292,30 @@ def fit_sensitivity(wave: np.ndarray, sens: np.ndarray, good: np.ndarray,
     domain = (wave >= x.min()) & (wave <= x.max())
     fit[domain] = 10.0 ** sset.value(np.asarray(wave, dtype=float)[domain])[0]
 
+    # Inside a run of points left out of the fit (a stellar or telluric line) nothing constrains
+    # the spline, and it can overshoot: x2.8 over the 30 A He I 4471 gap of Feige 110. Bridge every
+    # such run with a straight line in log S between the fitted values on either side.
+    fit = _bridge_gaps(np.asarray(wave, dtype=float), fit, fit_pts)
+
     used = np.zeros(np.shape(wave), dtype=bool)
     idx = np.where(fit_pts)[0][order]
     used[idx] = outmask.astype(bool)
     return fit, used
+
+
+def _bridge_gaps(wave: np.ndarray, fit: np.ndarray, fit_pts: np.ndarray) -> np.ndarray:
+    """Replace `fit` inside each interior run of non-fit points by a straight line in log10(fit)
+    between the fit at the bounding fit points. Runs at either end of the span are left alone."""
+    out = np.array(fit, dtype=float)
+    anchor = np.asarray(fit_pts, dtype=bool) & np.isfinite(out) & (out > 0)
+    if anchor.sum() < 2:
+        return out
+    order = np.argsort(wave[anchor])
+    xa = wave[anchor][order]
+    ya = np.log10(out[anchor][order])
+    inside = ~anchor & np.isfinite(wave) & (wave > xa[0]) & (wave < xa[-1])
+    out[inside] = 10.0 ** np.interp(wave[inside], xa, ya)
+    return out
 
 
 @dataclass

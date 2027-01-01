@@ -73,6 +73,30 @@ def test_measure_reference_flux_ignores_out_of_aperture():
     assert np.isclose(fx[0][0], 100.0) and np.isclose(fx[1][0], 50.0)   # sky fibre excluded
 
 
+def test_reference_flux_keeps_fibres_masked_as_bad():
+    # a source over many fibres of a quiet field; one wing fibre is over-subtracted in exposure 0
+    # and mask_bad_fibres takes it out of the co-add. The photometry must still be complete.
+    rng = np.random.default_rng(3)
+    nsky, nsrc = 40, 5
+    per = nsky + nsrc
+    ra = np.concatenate([np.r_[np.full(nsrc, RAS) + np.arange(nsrc) * 1e-4, RAS + FAR + np.arange(nsky) * 1e-3]] * 2)
+    flux = np.concatenate([np.r_[[100.0, 20.0, 20.0, 5.0, -3.0], rng.normal(0, 0.1, nsky)],
+                           np.r_[[100.0, 20.0, 20.0, 5.0, 1.0], rng.normal(0, 0.1, nsky)]])[:, None]
+    st = ChannelStack(channel='green', ra=ra, dec=np.full(2 * per, DECS), wave=np.full((2 * per, 1), 5000.0),
+                      flux=flux, var=np.ones((2 * per, 1)), mask=np.zeros((2 * per, 1), bool),
+                      solid_angle=np.full(2 * per, 0.5), exposure=np.repeat([0, 1], per))
+    exps = [ExposureMeta('exp0', 'p0', 100.0, 1.0, 1.0), ExposureMeta('exp1', 'p1', 100.0, 1.0, 2.0)]
+    for e in exps:
+        e.scale = 1.0
+    sr = SuperRSS(field='T', plane='skysub', bunit='counts', exposures=exps, channels={'green': st})
+    assert sr.mask_bad_fibres()['green'] == 1 and st.mask[4].all()       # out of the co-add
+    src = SkyCoord(RAS * u.deg, DECS * u.deg)
+    fx = measure_reference_flux(sr, [src], radius_arcsec=2.0, channels=['green'], band=(4999, 5001))
+    assert np.isclose(fx[0][0], 142.0) and np.isclose(fx[1][0], 146.0)   # complete, not NaN
+    sr.exclude_cameras([])                                               # no-op keeps it
+    assert st.mask[4].all()
+
+
 if __name__ == '__main__':
     import sys
     fns = [(k, v) for k, v in sorted(globals().items())

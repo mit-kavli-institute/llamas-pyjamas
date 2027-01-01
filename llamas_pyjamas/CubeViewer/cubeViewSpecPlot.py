@@ -243,6 +243,7 @@ class SpectrumPanel(QWidget):
             return
 
         plotted = 0
+        drew_error = False
         for spectrum in self._spectra:
             box = self._visible.get(spectrum.channel)
             if box is not None and not box.isChecked():
@@ -257,6 +258,15 @@ class SpectrumPanel(QWidget):
                            color=CHANNEL_COLOURS.get(spectrum.channel, '#444444'),
                            label=spectrum.channel)
             plotted += 1
+            if spectrum.error is not None:
+                err = np.asarray(spectrum.error, dtype=float)
+                if quantity == 'fnu':
+                    err = err * spectrum.wave ** 2 / _C_AA_PER_S * 1e23
+                ok = np.isfinite(err) & np.isfinite(spectrum.wave) & ((err > 0) | (not log))
+                if ok.any():
+                    self.axes.plot(spectrum.wave[ok], err[ok], linewidth=0.6, color='0.6',
+                                   label=None if drew_error else r'1$\sigma$ error')
+                    drew_error = True
 
         suffix = '' if quantity == 'counts' else '  [flux-calibrated]'
         self.title.setText(self._spectra[0].label + suffix)

@@ -30,14 +30,19 @@ Tutorial videos for how to reduce your data can be found here:
 
 **https://mit-kavli.box.com/s/75ffu9mx6d03wnf791hop71y6tl9g0bf**
 
-## Version 1.1.0 release
-The current release is **v1.1.0** (December 2026). It improves sky subtraction, mainly through a better fibre flat, and fixes several calibration problems:
+## Version 1.2.0 release
+The current release is **v1.2.0** (December 2026). It improves the error model, the fibre flat and the sky subtraction, and adds tools for stacking dithered fields:
 
-- **Fibre flat colour from the twilight (FFVER 3).** Each fibre's colour response now comes from the same-night twilight instead of the lamp flat. On the October 2026 data this matched the night sky 2-4 times better and roughly halved the sky residual in the worst cameras. Cameras or fibres the twilight cannot measure keep the lamp shape. To keep the previous behaviour, set `fibre_flat_shape = lamp`.
-- **Cut-short darks are left out.** A dark whose shutter closed early (more than 2% under the requested time) is no longer combined into the master dark; the pipeline warns and names the file.
-- **Separate trace frames.** `red_trace_file`, `green_trace_file` and `blue_trace_file` let you trace a channel from a different frame than its flat, e.g. the night's twilight when the lamp flat saturates. The fibres move by 0.2-1 px between nights, so trace each night from its own frames.
-- **Replaced blue cameras.** The arc bootstrap follows the slightly rotated blue 4A camera installed in September 2026, and small reference arcs for 2026-07-10 and 2026-09-23 ship with the pipeline.
-- **macOS.** The GUIs no longer crash on macOS 26 with Qt 6.11.
+- **Errors from the extraction's own weights.** The `ERROR` of optimally extracted spectra now uses the weights of the extraction for the read, dark and shot noise, instead of a fixed aperture.
+- **Night-sky superflat (FFVER 4).** Each fibre's level in the fibre flat is set from the night's own science frames when there are enough of them (`superflat = auto`).
+- **Sky subtraction.** The continuum floor is removed with a per-camera template and a per-fibre offset by default, and bright sky lines are refined in a wider window with inverse-variance weights.
+- **Multi-exposure sky for the red channel (optional).** For dithered observations of one field, `sky_empirical_2d = true` builds the sky of each fibre from the other exposures of the same fibre. It removes most of the OH residuals in red, but needs at least five exposures and dithers larger than your sources: a fibre that holds a source in most exposures loses part of it.
+- **Stacking.** `combineField` now rejects single-exposure outliers across the exposures, masks each channel past the dichroic crossover, and has per-channel kernel defaults. New options correct differential atmospheric refraction per exposure (`--dar`), down-weight a poor camera (`--downweight-camera`) and weight a band image along wavelength (`--wave-weight`). See [Combining dithers](docs/workflow/04-combining-dithers.md).
+- **CubeViewer.** The combine dialog offers the same stacking options, with the same defaults. The white-light image of a cube can be weighted by inverse variance, and the spectrum of a circular aperture on a cube is drawn with its error.
+- **Unregistered exposures are not combined.** Combining several exposures stops if any of them has no registered astrometry, since they would not line up. Register them first, or override with `--allow-unregistered` (in the CubeViewer, by confirming a warning).
+- **Sensitivity functions.** Standards are summed in an aperture that follows the star with wavelength, and the fit runs straight across the stellar lines it leaves out.
+- **Narrowband images.** A new module builds PSF-subtracted narrowband images from a combined cube.
+- **Provenance.** Every product records the git commit of the code that made it (`GITVER`).
 
 To update an existing installation:
 
@@ -45,6 +50,14 @@ To update an existing installation:
 git checkout main
 git pull
 ```
+
+<details>
+  <summary>Notes for v1.1.0 users</summary>
+
+  - Re-reduce your nights with `clobber = true` (or a new output folder): the errors, the fibre flat and the sky subtraction all change.
+  - Rebuild your sensitivity functions from standards reduced with v1.2.0.
+  - v1.1.0 improved sky subtraction, mainly through a fibre flat whose colour comes from the twilight (FFVER 3), left cut-short darks out of the master darks, added the `{channel}_trace_file` keys, followed the replaced blue cameras in the arc bootstrap, and fixed a GUI crash on macOS 26.
+</details>
 
 <details>
   <summary>Notes for v1.0.x users</summary>

@@ -377,14 +377,35 @@ def test_cube_plane_inferred_for_legacy_cubes():
 def test_mixed_stage_exposures_raise_unless_allowed(tmp):
     from llamas_pyjamas.Combine.superRSS import build_super_rss
     from llamas_pyjamas.File.llamasRSS import MixedStageError
-    a = write_exposure(tmp, stages=('base',), flam=True)
+    a = write_exposure(tmp, stages=('base',), flam=True, registered=True)
     other = 'LLAMAS_2026-10-16_00-54-54.4_SCI24_mef_bias_corrected_flat_corrected_extract'
-    b = write_exposure(tmp, stages=('ff',), base=other, flam=True, fiberwcs=True)
+    b = write_exposure(tmp, stages=('ff',), base=other, flam=True, fiberwcs=True,
+                       registered=True)
     paths = [a[('base', 'green')], b[('ff', 'green')]]
     with pytest.raises(MixedStageError):
         build_super_rss(paths)
     sr = build_super_rss(paths, allow_mixed_stage=True)
     assert sr.stage == 'mixed' and sr.provenance()['OVR_MIX'] is True
+
+
+def test_unregistered_exposures_are_not_combined_unless_allowed(tmp):
+    from llamas_pyjamas.Combine.dar import measure_tracks
+    from llamas_pyjamas.Combine.superRSS import build_super_rss
+    from llamas_pyjamas.File.llamasRSS import UnregisteredError
+    a = write_exposure(tmp, stages=('base',), flam=True, registered=True)
+    other = 'LLAMAS_2026-10-16_00-54-54.4_SCI24_mef_bias_corrected_flat_corrected_extract'
+    b = write_exposure(tmp, stages=('base',), base=other, flam=True)       # rough positions
+    both = [a[('base', 'green')], b[('base', 'green')]]
+    with pytest.raises(UnregisteredError):
+        build_super_rss(both)
+    sr = build_super_rss(both, allow_unregistered=True)
+    assert sr.provenance()['OVR_UREG'] is True
+    assert [e.registered for e in sr.exposures] == [True, False]
+    with pytest.raises(ValueError):                    # no refraction fit on such a stack
+        measure_tracks(sr, [(150.0, 20.0)])
+    # one exposure alone has nothing to be misaligned with; registered ones carry no flag
+    assert 'OVR_UREG' not in build_super_rss([b[('base', 'green')]]).provenance()
+    assert 'OVR_UREG' not in build_super_rss([a[('base', 'green')]]).provenance()
 
 
 def test_combiner_refuses_unregistered_final_when_base_is_registered(tmp):

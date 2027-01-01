@@ -57,6 +57,8 @@ from PyQt6.QtWidgets import (
 
 from llamas_pyjamas.Combine.coadd import WHITELIGHT_BLUE_MIN_A, whitelight_floor
 from llamas_pyjamas.CubeViewer.cubeViewDS9 import DS9, DS9Error
+from llamas_pyjamas.Combine.coadd import DEFAULT_KERNEL_FWHM
+from llamas_pyjamas.Combine.superRSS import CROSSOVER_A
 from llamas_pyjamas.CubeViewer.cubeViewPick import ElementPicker
 from llamas_pyjamas.CubeViewer.cubeViewRSS import RSSScene
 from llamas_pyjamas.CubeViewer.cubeViewScene import CHANNEL_ORDER, SpectralScene, Spectrum
@@ -78,9 +80,14 @@ class CombineOptionsDialog(QDialog):
     The kernel FWHM is the spatial gridding/interpolation scale: it fills the inter-lenslet gaps and
     dithers onto a regular grid, but it also SOFTENS the rendered cube/image (the effective image PSF
     is ~sqrt(source_fwhm^2 + kernel_fwhm^2)). It does NOT affect optimal point-source extraction,
-    which runs in fibre space on the super-RSS. Default 0.9" is tuned for faint diffuse emission
-    (a near-matched filter); drop it (~0.5-0.6") for a sharper view of compact structure, at the cost
-    of more holes/noise in shallow-coverage regions.
+    which runs in fibre space on the super-RSS. By default each channel takes its own width
+    (blue 0.75", green and red 0.65": the widest at which the noise of neighbouring pixels stayed
+    uncorrelated in dithered data); untick the box to set one width for all, e.g. ~0.9" for faint
+    diffuse emission (a near-matched filter) or ~0.5" for a sharper view of compact structure.
+
+    The lower half prepares the stack the way ``combineField`` does: outlier rejection across
+    exposures and the dichroic crossover trim are on by default; refraction correction and the
+    camera fields are for difficult data.
     """
 
     def __init__(self, parent=None):
@@ -92,11 +99,20 @@ class CombineOptionsDialog(QDialog):
         self.kernel.addItems(['gaussian', 'tophat'])
         form.addRow('Kernel', self.kernel)
 
+        self.fwhm_auto = QCheckBox('Per channel (%s)' % ', '.join(
+            f'{c} {v:g}"' for c, v in DEFAULT_KERNEL_FWHM.items()))
+        self.fwhm_auto.setChecked(True)
+        self.fwhm_auto.setToolTip('Each channel gets its default kernel width. Untick to set one '
+                                  'width for all channels below.')
+        form.addRow('Kernel width', self.fwhm_auto)
+
         self.fwhm = QDoubleSpinBox()
         self.fwhm.setRange(0.1, 5.0)
-        self.fwhm.setSingleStep(0.1)
+        self.fwhm.setSingleStep(0.05)
         self.fwhm.setDecimals(2)
         self.fwhm.setValue(0.9)
+        self.fwhm.setEnabled(False)
+        self.fwhm_auto.toggled.connect(lambda on: self.fwhm.setEnabled(not on))
         self.fwhm.setSuffix('  arcsec')
         self.fwhm.setToolTip('Spatial gridding kernel FWHM. Larger = smoother image (better for '
                              'faint diffuse emission); smaller = sharper (more holes/noise in '
@@ -135,6 +151,37 @@ class CombineOptionsDialog(QDialog):
                                       'core. The cube itself always retains all covered spaxels.')
         form.addRow('Min coverage', self.coverage_frac)
 
+        self.reject_box = QCheckBox('Reject single-exposure outliers')
+        self.reject_box.setChecked(True)
+        self.reject_box.setToolTip('Mask pixels that are bright in one exposure and absent from the '
+                               'others at the same sky position (missed cosmic rays). Needs at '
+                               'least four exposures. Adds a minute or so to the combine.')
+        form.addRow('Outliers', self.reject_box)
+
+        self.crossover = QCheckBox('Trim at %d Å' % int(CROSSOVER_A))
+        self.crossover.setChecked(True)
+        self.crossover.setToolTip('Mask green redward and red blueward of the dichroic crossover, '
+                                  'where a channel carries little light and its flux calibration '
+                                  'does not match the other channel.')
+        form.addRow('Dichroic crossover', self.crossover)
+
+        self.dar = QCheckBox('Correct per exposure')
+        self.dar.setToolTip('For data taken without a working ADC: measure the walk of the '
+                            'brightest sources with wavelength in every exposure and move each '
+                            'fibre back by it when the cubes are built.')
+        form.addRow('Atmospheric refraction', self.dar)
+
+        self.downweight = QLineEdit()
+        self.downweight.setPlaceholderText('e.g. green:2B')
+        self.downweight.setToolTip('Keep these cameras but multiply their variance by 1e4, so '
+                                   'they only fill the spaxels no other camera covers.')
+        form.addRow('Down-weight cameras', self.downweight)
+
+        self.exclude = QLineEdit()
+        self.exclude.setPlaceholderText('e.g. green:2B')
+        self.exclude.setToolTip('Leave these cameras out altogether (safer for narrowband work).')
+        form.addRow('Exclude cameras', self.exclude)
+
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
                                    | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -142,10 +189,16 @@ class CombineOptionsDialog(QDialog):
         form.addRow(buttons)
 
     def options(self) -> dict:
-        return dict(kernel=self.kernel.currentText(), kernel_fwhm=float(self.fwhm.value()),
+        """The cube options (kernel_fwhm None = per channel) plus the stack preparation under
+        'coverage_frac', 'reject', 'crossover', 'dar', 'downweight' and 'exclude'."""
+        return dict(kernel=self.kernel.currentText(),
+                    kernel_fwhm=None if self.fwhm_auto.isChecked() else float(self.fwhm.value()),
                     pixscale=float(self.pixscale.value()), units=self.units.currentText(),
                     weighting=self.weighting.currentText(),
-                    coverage_frac=float(self.coverage_frac.value()))
+                    coverage_frac=float(self.coverage_frac.value()),
+                    reject=self.reject_box.isChecked(), crossover=self.crossover.isChecked(),
+                    dar=self.dar.isChecked(), downweight=self.downweight.text().strip(),
+                    exclude=self.exclude.text().strip())
 
 
 class CubeViewerWindow(QMainWindow):
@@ -251,6 +304,14 @@ class CubeViewerWindow(QMainWindow):
             'makes picking approximate.'
         )
         row.addWidget(self.hex_box)
+
+        self.wave_weight_box = QCheckBox('1/variance')
+        self.wave_weight_box.setEnabled(False)
+        self.wave_weight_box.setToolTip(
+            'Combined cubes only: weight the white light along wavelength by the inverse of the '
+            'typical variance of each plane, which down-weights sky lines. The effective '
+            'wavelength is shown in the status bar and written to the image header (LAMEFF).')
+        row.addWidget(self.wave_weight_box)
 
         row.addSpacing(16)
         self.display_button = QPushButton('Send to DS9')
@@ -467,20 +528,43 @@ class CubeViewerWindow(QMainWindow):
             from llamas_pyjamas.Combine.transparency import TransparencyError, transparency_scales
             from llamas_pyjamas.CubeViewer.cubeViewCube import CoaddCubeScene
             from llamas_pyjamas.Combine.superRSS import MissingFluxCalibrationError
-            try:
-                sr = build_super_rss(paths)         # all channels
-            except MissingFluxCalibrationError as exc:
-                # No silent fallback to counts: the user decides.
-                QApplication.restoreOverrideCursor()
-                answer = QMessageBox.question(
-                    self, 'Combine field',
-                    f'{exc}\n\nCombine the UNCALIBRATED sky-subtracted plane (counts/s) instead?',
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                if answer != QMessageBox.StandardButton.Yes:
-                    return
-                QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
-                sr = build_super_rss(paths, plane='skysub')
+            prep = {k: opts.pop(k) for k in ('reject', 'crossover', 'dar', 'downweight', 'exclude')}
+            from llamas_pyjamas.File.llamasRSS import UnregisteredError
+            build = dict(exclude_cameras=prep['exclude'] or None)
+            sr = None
+            while sr is None:                       # all channels; each override is asked for
+                try:
+                    sr = build_super_rss(paths, **build)
+                except MissingFluxCalibrationError as exc:
+                    # No silent fallback to counts: the user decides.
+                    QApplication.restoreOverrideCursor()
+                    answer = QMessageBox.question(
+                        self, 'Combine field',
+                        f'{exc}\n\nCombine the UNCALIBRATED sky-subtracted plane (counts/s) '
+                        'instead?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No)
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+                    build['plane'] = 'skysub'
+                except UnregisteredError as exc:
+                    QApplication.restoreOverrideCursor()
+                    answer = QMessageBox.warning(
+                        self, 'Combine field: UNREGISTERED exposures',
+                        f'{exc}\n\nRegister the exposures first (WCS menu). Combined as they '
+                        'are, sources will be smeared or doubled, transparency scaling and '
+                        'outlier rejection are unreliable, and the refraction correction is '
+                        'switched off.\n\nCombine the UNREGISTERED exposures anyway?',
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No)
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+                    build['allow_unregistered'] = True
+                    prep['dar'] = False
+            if prep['crossover']:
+                sr.trim_crossover()
             try:                                   # transparency is best-effort (needs a bright src)
                 sr.apply_scales(transparency_scales(sr))
             except TransparencyError as exc:
@@ -491,8 +575,27 @@ class CubeViewerWindow(QMainWindow):
                 QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
             except Exception as exc:               # noqa: BLE001
                 logger.warning('transparency scaling skipped: %s', exc)
+            tracks = None
+            if prep['dar']:                         # before the down-weighting: values only
+                from llamas_pyjamas.Combine.dar import measure_tracks
+                from llamas_pyjamas.Combine.transparency import find_reference_sources
+                refs = find_reference_sources(sr, n=2, channels=['green'] if 'green' in sr.channels
+                                              else None)
+                tracks = measure_tracks(sr, refs, exclude_cameras=prep['downweight'] or None) \
+                    if refs else None
+                if not tracks or not any(t is not None for t in tracks.values()):
+                    tracks = None
+                    QApplication.restoreOverrideCursor()
+                    QMessageBox.warning(self, 'Combine', 'The atmospheric refraction could not be '
+                                        'measured (no bright source); combining WITHOUT the '
+                                        'correction.')
+                    QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
+            if prep['downweight']:
+                sr.downweight_cameras(prep['downweight'])
+            if prep['reject']:
+                sr.reject_outliers()
             cov_frac = opts.pop('coverage_frac', 0.0)
-            cubes = combine_field_cubes(sr, **opts)
+            cubes = combine_field_cubes(sr, dar_tracks=tracks, **opts)
             scene = CoaddCubeScene(cubes, super_rss=sr)     # keep super-RSS for optimal extraction
             scene.coverage_frac = cov_frac                  # white-light coverage floor (0 = full field)
             # Save the built cubes to the standard combined/ directory so they are findable.
@@ -510,15 +613,23 @@ class CubeViewerWindow(QMainWindow):
         QApplication.restoreOverrideCursor()
         self._path = written[0] if written else None
         self._open_cube_scene(scene, f"{scene.object or 'field'} combined cube (SB)")
+        fwhm = ', '.join(f'{c} {float(cubes[c].meta["KERNFWHM"]):.2f}"' for c in scene.channels)
+        done = [name for name, on in (('outliers rejected', prep['reject']),
+                                      ('crossover trimmed', prep['crossover']),
+                                      ('refraction corrected', tracks is not None),
+                                      (f'{prep["downweight"]} down-weighted', prep['downweight']),
+                                      (f'{prep["exclude"]} excluded', prep['exclude']),
+                                      ('UNREGISTERED exposures (positions not aligned)',
+                                       sr.overrides.get('unreg'))) if on]
         self.statusBar().showMessage(
             f'Combined {len(paths)} exposures -> {", ".join(scene.channels)} cubes '
-            f'({opts["kernel"]} {opts["kernel_fwhm"]:.2f}", {opts["pixscale"]:.2f}"/pix, '
-            f'{opts["units"]}) in {outdir}')
+            f'({opts["kernel"]} {fwhm}, {opts["pixscale"]:.2f}"/pix, {opts["units"]}) in {outdir}')
         QMessageBox.information(self, 'Combine field',
                                f'Wrote {len(written)} cube(s) to:\n{outdir}\n\n'
-                               f'Kernel {opts["kernel"]} FWHM {opts["kernel_fwhm"]:.2f}", '
+                               f'Kernel {opts["kernel"]} FWHM {fwhm}, '
                                f'pixel scale {opts["pixscale"]:.2f}", units {opts["units"]}, '
-                               f'weighting {opts["weighting"]}.')
+                               f'weighting {opts["weighting"]}.\n'
+                               + ('Stack: ' + '; '.join(done) + '.' if done else ''))
 
     def open_cube(self) -> None:
         """Open a cube FITS previously written by the combine step."""
@@ -676,6 +787,7 @@ class CubeViewerWindow(QMainWindow):
         for action in getattr(self, 'cube_actions', ()):     # cube-only tools
             action.setEnabled(is_cube)
         self.scene = scene
+        self.wave_weight_box.setEnabled(hasattr(scene, 'wave_weight'))
         self.picker.set_scene(scene)
         self.panel.set_spectra([])
         self._current_spectra = []
@@ -810,6 +922,8 @@ class CubeViewerWindow(QMainWindow):
 
         if getattr(self.scene, 'hex_tiles', None) is not None:
             self.scene.hex_tiles = self.hex_box.isChecked()
+        if hasattr(self.scene, 'wave_weight'):
+            self.scene.wave_weight = self.wave_weight_box.isChecked()
 
         QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor)
         try:
@@ -849,9 +963,11 @@ class CubeViewerWindow(QMainWindow):
 
         contributions = meta.get('contributions', {})
         summary = ', '.join(f'{c}:{n}' for c, n in contributions.items())
+        leff = meta.get('LAMEFF')
         self.statusBar().showMessage(
             f'{wave_min:.0f}-{wave_max:.0f} A | {image.shape[1]}x{image.shape[0]} px | '
-            f'fibres contributing - {summary}')
+            f'fibres contributing - {summary}'
+            + (f' | 1/variance weighted, effective wavelength {leff[0]:.0f} A' if leff else ''))
 
         if not self.pick_box.isChecked():
             self.pick_box.setChecked(True)          # starts picking

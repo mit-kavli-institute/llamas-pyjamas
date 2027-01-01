@@ -105,7 +105,8 @@ def _subselect(st: ChannelStack, sel) -> ChannelStack:
     return ChannelStack(channel=st.channel, ra=st.ra[sel], dec=st.dec[sel], wave=st.wave[sel],
                         flux=st.flux[sel], var=st.var[sel], mask=st.mask[sel],
                         solid_angle=st.solid_angle[sel], exposure=st.exposure[sel],
-                        nobridge=None if st.nobridge is None else st.nobridge[sel])
+                        nobridge=None if st.nobridge is None else st.nobridge[sel],
+                        benchside=None if st.benchside is None else st.benchside[sel])
 
 
 def estimate_psf_fwhm(super_rss, ra, dec, *, channels=None, radius_arcsec=3.0, default=1.2):
@@ -256,6 +257,82 @@ def measure_dar(super_rss, ra, dec, *, radius_arcsec=3.0, channels=None, nbins=1
     ax, bx = np.polyfit(dn[keep], x0s[keep], 1, w=amps[keep])   # linear in refractivity
     ay, by = np.polyfit(dn[keep], y0s[keep], 1, w=amps[keep])
     return DARModel(float(ax), float(bx), float(ay), float(by), lam0, ra0=ra, dec0=dec)
+
+
+def fibre_medians(super_rss, channel):
+    """Median flux of every fibre of ``channel`` over its good pixels (NaN with fewer than
+    100): where the sources are, for :func:`aperture_error`."""
+    st = super_rss.channels[channel]
+    good = ~st.mask & np.isfinite(st.flux) & np.isfinite(st.var)
+    return np.array([np.median(st.flux[k][good[k]]) if good[k].sum() > 100 else np.nan
+                     for k in range(st.n_fibres)])
+
+
+def aperture_error(super_rss, channel, ra, dec, wave, spectrum, *, radius_arcsec=2.0,
+                   centroid_radius_arcsec=3.0, fibre_median=None):
+    """1-sigma error of a spectrum summed over an aperture of a stacked cube, from the fibres.
+
+    A cube pixel is built from the fibres within the co-add kernel, so neighbouring pixels share
+    fibres. The cube variance summed over an aperture as if its pixels were independent is then
+    too small (about 2.3x in a 2 arcsec aperture). What sets the noise of the aperture sum is
+    the fibres that fall in it:
+
+      per exposure, the fibres within ``radius_arcsec`` of the source (its centroid in that
+      exposure and channel, which takes out the channel's mean refraction offset) give
+      V_e(lambda) = the sum of their variances and F_e(lambda) = the sum of their fluxes,
+      interpolated onto ``wave``;
+      sigma(lambda) = c * sqrt(sum over exposures of V_e),  c = median(spectrum / sum of F_e),
+
+    one constant ``c`` for the channel, which puts the fibre sums on the scale of the stacked
+    spectrum. ``wave`` and ``spectrum`` are the cube's wavelength axis and the aperture
+    spectrum. Wavelengths that some exposure's aperture does not cover completely are NaN.
+    ``fibre_median`` (:func:`fibre_medians`) can be passed in by a caller that asks for many
+    apertures of one stack."""
+    st = super_rss.channels[channel]
+    wave = np.asarray(wave, float)
+    spectrum = np.asarray(spectrum, float)
+    dl_out = float(np.median(np.diff(wave)))
+    cosd = np.cos(np.deg2rad(dec))
+    x = (st.ra - ra) * cosd * 3600.0
+    y = (st.dec - dec) * 3600.0
+    placed = np.isfinite(x) & np.isfinite(y)
+    good = ~st.mask & np.isfinite(st.flux) & np.isfinite(st.var)
+    med = fibre_medians(super_rss, channel) if fibre_median is None else fibre_median
+    vtot = np.zeros(wave.size)
+    ftot = np.zeros(wave.size)
+    nexp = np.zeros(wave.size)
+    for e in np.unique(st.exposure):
+        rows = placed & (st.exposure == e) & np.isfinite(med)
+        near = rows & (np.hypot(x, y) < centroid_radius_arcsec)
+        if not near.any():
+            continue
+        wgt = np.clip(med[near] - np.median(med[rows]), 0, None)
+        if not wgt.sum() > 0:
+            continue
+        cx, cy = (wgt * x[near]).sum() / wgt.sum(), (wgt * y[near]).sum() / wgt.sum()
+        v = np.zeros(wave.size)
+        s = np.zeros(wave.size)
+        cov = np.ones(wave.size, bool)
+        for k in np.where(placed & (st.exposure == e) & (np.hypot(x - cx, y - cy) < radius_arcsec))[0]:
+            g = good[k]
+            if g.sum() < 100:
+                continue
+            o = np.argsort(st.wave[k][g])
+            wk = st.wave[k][g][o]
+            dl = float(np.median(np.diff(wk)))
+            inside = (wave >= wk[0]) & (wave <= wk[-1])
+            v += np.where(inside, np.interp(wave, wk, st.var[k][g][o]) * dl / dl_out, 0.0)
+            s += np.where(inside, np.interp(wave, wk, st.flux[k][g][o]), 0.0)
+            cov &= inside
+        vtot += np.where(cov, v, 0.0)
+        ftot += np.where(cov, s, 0.0)
+        nexp += cov
+    full = (nexp == nexp.max()) & (nexp > 0)
+    m = full & np.isfinite(spectrum) & (ftot > 0)
+    if not m.any():
+        return np.full(wave.size, np.nan)
+    c = float(np.median(spectrum[m] / ftot[m]))
+    return np.where(full & (vtot > 0), abs(c) * np.sqrt(vtot), np.nan)
 
 
 def optimal_spectrum(super_rss, ra, dec, *, radius_arcsec=3.0, fwhm=None, channels=None,

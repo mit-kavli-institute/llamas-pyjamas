@@ -11,7 +11,7 @@ Runnable with pytest or as a plain script (`python -m llamas_pyjamas.Tests.test_
 import numpy as np
 
 from llamas_pyjamas.Combine.superRSS import (ChannelStack, SuperRSS, combined_dir,
-                                             exposure_prefix)
+                                             exposure_prefix, parse_cameras)
 
 
 def _stack(channel, wave, flux, var, mask, ra=None, dec=None, area=0.5, exp=0):
@@ -97,6 +97,47 @@ def test_mask_bad_fibres_flags_strong_negatives_as_no_data():
     assert not st.mask[0].any()                                # good fibres untouched
     ft = sr.collapse_band(5000, 5002)                          # drops out; no negative hole
     assert len(ft) == n - 1 and (ft.value > 0).all()
+
+
+def test_parse_cameras_forms():
+    assert parse_cameras(None) == [] and parse_cameras('') == []
+    assert parse_cameras('green:2B') == [('green', '2B')]
+    assert parse_cameras('green2b, red:1a') == [('green', '2B'), ('red', '1A')]
+    assert parse_cameras(['green:2B', 'green:2B']) == [('green', '2B')]     # de-duplicated
+    for bad in ('green', 'green:5B', 'teal:2B', '2B'):
+        try:
+            parse_cameras(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f'{bad!r} should be refused')
+
+
+def test_exclude_cameras_masks_only_that_camera_and_records_it():
+    wave = np.tile([5000.0, 5001.0, 5002.0], (4, 1))
+    st = _stack('green', wave, np.ones((4, 3)), np.ones((4, 3)), np.zeros((4, 3), bool))
+    st.benchside = np.array(['2A', '2B', '2B', '3A'])
+    red = _stack('red', wave, np.ones((4, 3)), np.ones((4, 3)), np.zeros((4, 3), bool))
+    red.benchside = np.array(['2A', '2B', '2B', '3A'])
+    sr = SuperRSS(field='T', plane='skysub', bunit='counts', exposures=[],
+                  channels={'green': st, 'red': red})
+    out = sr.exclude_cameras('green:2B')
+    assert out == {'green:2B': 2}
+    assert st.mask[1:3].all() and not st.mask[[0, 3]].any()
+    assert np.isinf(st.var[1:3]).all() and np.isfinite(st.var[[0, 3]]).all()
+    assert not red.mask.any()                                     # red 2B untouched
+    assert sr.provenance()['EXCLCAM'] == 'green:2B'
+    assert len(sr.collapse_band(5000, 5002, channels=['green'])) == 2
+
+
+def test_exclude_cameras_without_benchside_refuses():
+    wave = np.tile([5000.0, 5001.0], (2, 1))
+    sr = _one_channel_super(_stack('green', wave, np.ones((2, 2)), np.ones((2, 2)),
+                                   np.zeros((2, 2), bool)))
+    try:
+        sr.exclude_cameras('green:2B')
+    except ValueError:
+        return
+    raise AssertionError('no BENCHSIDE: exclusion must not silently do nothing')
 
 
 def test_exposure_prefix():

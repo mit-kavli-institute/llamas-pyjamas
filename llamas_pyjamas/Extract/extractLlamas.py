@@ -66,9 +66,10 @@ def effective_aperture_pix(method='boxcar', boxcar_halfwidth=2.5, trace=None):
     - boxcar: a straight (fractional-weight) sum over the +/-halfwidth aperture, so the RN
       variance is ~sum(w_i^2)*RN^2 ~= (2*halfwidth) pixels (~5 px at halfwidth=2.5).
     - optimal/Horne: read noise is profile-WEIGHTED, i.e. an effective aperture of
-      1/sum(P_i^2) (< the boxcar width, since the wings are downweighted). Per-column
-      profile weights are not yet exposed, so this falls back to the boxcar-equivalent
-      width (a conservative over-estimate) unless trace.extraction_aperture is set.
+      sum(w^2)/sum(w P)^2 (~1/sum(P^2), ~3 px for LLAMAS, < the boxcar width, since the
+      wings are downweighted). ExtractLlamas computes that per fibre and column from its
+      own Horne weights (``aperture_eff``); this scalar is only the fallback, the
+      boxcar-equivalent width (an over-estimate), unless trace.extraction_aperture is set.
     """
     method = str(method).lower()
     half = float(boxcar_halfwidth)
@@ -113,9 +114,13 @@ def dark_variance(scaled_dark, traces, half, aperture_pix, gain, readnoise, scal
 
     where c/N is the master dark's variance per unit single-frame variance (see
     ``darkLlamas.noise_factor``), A the aperture pixel count, g the gain (e-/ADU)
-    and RN the read noise (e-).
+    and RN the read noise (e-). ``aperture_pix`` may be an array (nfibers, ncols): a
+    weighted (Horne) extraction's effective aperture. S is then the mean dark per
+    pixel over the +/-``half`` aperture times A, i.e. the dark's shot noise weighted
+    like the read noise; with A = 2*half (boxcar) it is the plain aperture sum.
     """
     S = np.clip(aperture_sum(np.clip(scaled_dark, 0.0, None), traces, half), 0.0, None)
+    S = S * (np.asarray(aperture_pix, dtype=float) / (2.0 * half))
     return (S / gain + scale * c_over_n * S / gain
             + scale ** 2 * c_over_n * aperture_pix * (readnoise / gain) ** 2)
 
@@ -237,6 +242,16 @@ class ExtractLlamas:
             # Horne only: per column, the variance inflation from pixels masked inside the
             # aperture, sum_all(P^2/V) / sum_valid(P^2/V) (1 when nothing is masked).
             horne_var_ratio = np.ones(shape=(trace.nfibers, trace.naxis1))
+            # Horne only: per column, the effective pixel count of a per-pixel noise that is
+            # the same in every aperture pixel (read noise, dark shot noise), from the
+            # extraction's own weights w = P/V over the whole profile:
+            # var(F) = B * sum(w^2) / sum(w P)^2  ->  A_eff = sum(w^2) / sum(w P)^2.
+            # NaN = not computed (other methods, empty columns): the scalar fallback is used.
+            a_eff = np.full((trace.nfibers, trace.naxis1), np.nan)
+            # and the same for the source's own shot noise (variance F/g x P per pixel):
+            # var(F) = (F/g) * sum(w^2 P) / sum(w P)^2  ->  k_sig (1 for uniform weights,
+            # up to ~1.15 for a Gaussian profile weighted at the read-noise limit).
+            k_sig = np.full((trace.nfibers, trace.naxis1), np.nan)
             self.sky        = np.zeros(shape=(trace.nfibers,trace.naxis1))
             self.sensfunc   = np.zeros(shape=(trace.nfibers,trace.naxis1))
             self.flux       = np.zeros(shape=(trace.nfibers,trace.naxis1))
@@ -358,10 +373,18 @@ class ExtractLlamas:
                     ok = den > 0
                     self.counts[ifiber, :] = np.where(ok, num / np.where(ok, den, 1.0), 0.0)
                     self.counts_err[ifiber, :] = np.where(ok, 1.0 / np.sqrt(np.where(ok, den, 1.0)), 0.0)
+                    w_all = Pn_all / (_rn2 + np.clip(F0s[xs_all] * Pn_all, 0, None))
                     den_all = np.zeros(_nx)
-                    np.add.at(den_all, xs_all,
-                              Pn_all ** 2 / (_rn2 + np.clip(F0s[xs_all] * Pn_all, 0, None)))
+                    np.add.at(den_all, xs_all, w_all * Pn_all)
                     horne_var_ratio[ifiber, :] = np.where(ok, den_all / np.where(ok, den, 1.0), 1.0)
+                    # whole-profile A_eff; masked pixels are covered by horne_var_ratio
+                    w2_all = np.zeros(_nx)
+                    np.add.at(w2_all, xs_all, w_all ** 2)
+                    okall = den_all > 0
+                    a_eff[ifiber, okall] = w2_all[okall] / den_all[okall] ** 2
+                    w2p_all = np.zeros(_nx)
+                    np.add.at(w2p_all, xs_all, w_all ** 2 * Pn_all)
+                    k_sig[ifiber, okall] = w2p_all[okall] / den_all[okall] ** 2
                     if cr_lost is not None:
                         self.counts[ifiber, cr_lost] = np.nan
 
@@ -441,8 +464,15 @@ class ExtractLlamas:
             _method = method
             _half = float(os.environ.get('LLAMAS_BOXCAR_HALFWIDTH', '2.5'))
             aperture_pix = effective_aperture_pix(_method, _half, self.trace)
+            # Horne: the per-column effective aperture from the weights (an explicit
+            # trace.extraction_aperture still overrides, as before).
+            sig_factor = 1.0
+            if (_method == 'horne' and not getattr(self.trace, 'extraction_aperture', None)
+                    and np.isfinite(a_eff).any()):
+                aperture_pix = np.where(np.isfinite(a_eff), a_eff, aperture_pix)
+                sig_factor = np.where(np.isfinite(k_sig), k_sig, 1.0)
             # A missing sample (NaN counts) gets a NaN error.
-            counts_e = np.clip(self.counts, 0.0, None) * gain
+            counts_e = np.clip(self.counts, 0.0, None) * gain * sig_factor
             var_adu = (counts_e + aperture_pix * (readnoise ** 2)) / (gain ** 2)
             # The subtracted dark is no longer in the counts, but its shot noise and
             # the master dark's own noise are still in the data.
@@ -461,7 +491,7 @@ class ExtractLlamas:
             # written FLUX/COUNTS is the same array.
             self.errors = self.counts_err.copy()
             logger.info(f'Computed per-fibre errors (gain={gain:.3f} e-/ADU, '
-                        f'readnoise={readnoise:.2f} e-, aperture={aperture_pix:.0f} '
+                        f'readnoise={readnoise:.2f} e-, aperture={np.nanmedian(aperture_pix):.2f} '
                         f'pix, source={src}); median error={np.nanmedian(self.counts_err):.3f}')
 
                     

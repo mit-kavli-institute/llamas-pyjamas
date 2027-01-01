@@ -161,6 +161,9 @@ def test_rss_carries_the_cosmic_ray_bits(tmp, monkeypatch):
         assert m[0, 80] & MASK_CR_MISSING and not m[0, 80] & MASK_NO_COUNTS
         assert bad_pixel_mask(h)[0, 80] and np.isnan(h['SKYSUB'].data[0, 80])
         assert h[0].header['CRMISS'] == 1 and h[0].header['CRPART'] == 1
+        # the instrumental planes are labelled as detector counts, not as calibrated flux
+        for ext in ('SKYSUB', 'ERROR', 'COUNTS', 'SKY'):
+            assert h[ext].header['BUNIT'] == 'adu', ext
 
 
 # ---------------------------------------------------------------- masks and the run summary

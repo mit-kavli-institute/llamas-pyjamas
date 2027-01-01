@@ -151,15 +151,26 @@ def field_grid(super_rss, channels=None, *, pixscale=0.5, kernel='gaussian', ker
 
 
 def combine_field_cubes(super_rss, *, channels=None, pixscale=0.5, kernel='gaussian',
-                        kernel_fwhm=0.9, **kwargs) -> Dict[str, 'CoaddCube']:
+                        kernel_fwhm=0.9, dar_tracks=None, **kwargs) -> Dict[str, 'CoaddCube']:
     """Build a cube for every channel on ONE shared spatial grid. Returns {channel: CoaddCube},
-    so a viewer can show the full blue+green+red spectrum at each spaxel."""
+    so a viewer can show the full blue+green+red spectrum at each spaxel.
+
+    ``kernel_fwhm=None`` gives each channel its default width
+    (:data:`~llamas_pyjamas.Combine.coadd.DEFAULT_KERNEL_FWHM`). ``dar_tracks`` ({exposure_id:
+    track}, from :func:`llamas_pyjamas.Combine.dar.measure_tracks`) corrects differential
+    refraction per exposure."""
+    from llamas_pyjamas.Combine.coadd import default_kernel_fwhm
     chans = [c for c in ('blue', 'green', 'red')
              if c in super_rss.channels and (channels is None or c in channels)]
-    grid = field_grid(super_rss, chans, pixscale=pixscale, kernel=kernel, kernel_fwhm=kernel_fwhm,
-                      center=kwargs.pop('center', None))
+    fwhm = {c: (default_kernel_fwhm([c]) if kernel_fwhm is None else kernel_fwhm) for c in chans}
+    grid = field_grid(super_rss, chans, pixscale=pixscale, kernel=kernel,
+                      kernel_fwhm=max(fwhm.values()), center=kwargs.pop('center', None))
+    if dar_tracks and any(t is not None for t in dar_tracks.values()):
+        from llamas_pyjamas.Combine.dar import dar_cube
+        return {c: dar_cube(super_rss, c, dar_tracks, pixscale=pixscale, kernel=kernel,
+                            kernel_fwhm=fwhm[c], grid=grid, **kwargs) for c in chans}
     return {c: combine_cube(super_rss, c, pixscale=pixscale, kernel=kernel,
-                            kernel_fwhm=kernel_fwhm, grid=grid, **kwargs) for c in chans}
+                            kernel_fwhm=fwhm[c], grid=grid, **kwargs) for c in chans}
 
 
 def combine_cube(super_rss, channel='green', *, dwave=None, wave_range=None, pixscale=0.5,
@@ -313,7 +324,7 @@ def narrowband_image(cube, line_wave, *, half_width=5.0, cont_half_width=None, c
                 LINEWAVE=float(line_wave), LINEHW=float(hw), CONTGAP=float(gap),
                 PIXSCALE=cube.meta.get('PIXSCALE', 0.5), NARROWBD=True)
     meta.update({k: v for k, v in cube.meta.items()
-                 if k in ('PLANE', 'RSSSTAGE') or str(k).startswith('OVR_')})
+                 if k in ('PLANE', 'RSSSTAGE', 'EXCLCAM') or str(k).startswith('OVR_')})
     return CoaddImage(data=data, var=var, coverage=cube.coverage, nexp=cube.nexp,
                       wcs=cube.wcs.celestial, bunit=bunit, meta=meta)
 

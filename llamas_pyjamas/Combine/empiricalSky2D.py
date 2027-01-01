@@ -55,6 +55,10 @@ def _load_trace(trace_dir, color, bench, side):
     return pickle.load(open(p, "rb"))
 
 
+BLANK_NSIG = 5.0     # a dither is not blank for a fibre this many x the scatter above its faint level
+DEFAULT_CHANNELS = ('red',)   # the OH residuals this removes are a red-channel problem
+
+
 def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Per-pixel empirical 2D sky for one detector across a field's dithers (all in trace space).
 
@@ -79,14 +83,27 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
     S = np.nanmedian(cont, axis=1)
     S_safe = np.where(np.isfinite(S) & (S > 0), S, np.nan)
 
-    # blank dithers per fibre = faintest n_blank_target
-    n_blank_target = min(max(int(min_blank), int(round(blank_frac * ndith))), ndith)
+    # blank dithers per fibre = EVERY dither in which the fibre is not on a source, judged relative
+    # to each frame's sky level: a dither is dropped when the fibre stands more than BLANK_NSIG x
+    # the scatter above its own faint level (its 2nd-faintest dither). A blank fibre then uses all
+    # the dithers, the same set as every other blank fibre. Taking a fixed number of the faintest
+    # instead leaves a different selection offset in each fibre (1.5 ADU fixed pattern on a red
+    # field, ut20260930_01), and on raw brightness it just picks the faint-sky frames.
+    # blank_frac is kept for the call signature only.
     blank_of = {}                                          # fibre -> list of blank dither indices
     nblank = np.zeros(nfib, dtype=int)
+    rel = cont / S_safe[:, None]
+    relf = np.where(np.isfinite(rel), rel, np.inf)
+    base = np.sort(relf, axis=0)[min(1, ndith - 1)]        # per fibre: 2nd-faintest dither
+    dev = rel - np.where(np.isfinite(base), base, np.nan)[None, :]
+    good = dev[np.isfinite(dev)]
+    sig = 1.4826 * np.median(np.abs(good - np.median(good))) if good.size else 0.0
+    isblank = np.isfinite(dev) & (dev < BLANK_NSIG * sig)
     for f in range(nfib):
-        bi = cont[:, f]
-        order = np.argsort(np.where(np.isfinite(bi), bi, np.inf))
-        blank = [d for d in order[:n_blank_target] if np.isfinite(bi[d]) and np.isfinite(S_safe[d])]
+        blank = [int(d) for d in np.where(isblank[:, f])[0]]
+        if len(blank) < min_blank:                         # source in most dithers: the faintest few
+            order = np.argsort(relf[:, f])[:int(min_blank)]
+            blank = [int(d) for d in order if np.isfinite(relf[d, f])]
         if len(blank) >= min_blank:
             blank_of[f] = blank
             nblank[f] = len(blank)
@@ -129,12 +146,14 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
         for d in all_d:
             if d == t:
                 continue
-            acc[d] = np.where(blankimg[d], stack[d], np.nan)     # native level (no pre-scaling)
-        shape = np.nanmedian(acc, axis=0)                         # LOO sky shape @ ~median blank level
+            # each dither at unit sky level: a pixel's median must not depend on WHICH dithers are
+            # blank for its fibre (at native level a source fibre, whose blank dithers differ from
+            # everyone else's, got the sky level of its own set and lost ~20% of its flux)
+            acc[d] = np.where(blankimg[d], stack[d] / S_safe[d], np.nan)
+        shape = np.nanmedian(acc, axis=0) * S_safe[t]             # LOO sky shape at the target's level
         bt = blankimg[t] & np.isfinite(shape) & np.isfinite(stack[t])
-        if bt.sum() < 500:                                        # too few blank px: single-scale fallback
-            lvl = np.nanmedian(shape[bt]) if bt.any() else np.nan
-            emp_sky[t] = shape * (S_safe[t] / lvl) if (lvl and lvl > 0) else shape
+        if bt.sum() < 500:                                        # too few blank px: level scaling only
+            emp_sky[t] = shape
             continue
         cont_level = np.nanmedian(shape[bt])
         oh = shape > OH_FACTOR * cont_level                       # OH-line vs continuum pixels
@@ -152,7 +171,7 @@ def build_camera_2d_sky(stack, fiberimg, min_blank=MIN_BLANK, blank_frac=BLANK_F
 
 
 def subtract_field_2d(frame_files, trace_dir, out_dir=None, suffix='_EMPSKY2D',
-                      channels=('red', 'green', 'blue'), min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
+                      channels=DEFAULT_CHANNELS, min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Build + subtract the 2D empirical sky for a field. frame_files are the field's per-dither
     bias+flat-corrected 2D MEFs (same detector layout). Writes one sky-subtracted MEF per dither
     (SCI = 2D_frame - empirical_sky) for re-extraction. Non-destructive (new files). Returns paths."""
@@ -301,7 +320,7 @@ def group_fields(frame_files, min_frames=MIN_FIELD_FRAMES, sep_arcsec=FIELD_SEP_
 
 
 def build_field_empirical_sky(member_files, donor_files, trace_dir, method='horne',
-                              channels=('red', 'green', 'blue'),
+                              channels=DEFAULT_CHANNELS,
                               min_blank=MIN_BLANK, blank_frac=BLANK_FRAC):
     """Per-member empirical sky, EXTRACTED with the pipeline aperture.
 

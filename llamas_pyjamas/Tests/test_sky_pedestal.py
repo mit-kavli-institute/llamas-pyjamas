@@ -213,6 +213,39 @@ def test_edge_refine_captures_ramp():
     assert abs(np.median(resid[0])) < 0.5 * abs(ramp[0])
 
 
+def test_edge_refine_ignores_zero_filled_and_flagged_pixels():
+    from llamas_pyjamas.Sky.skyPedestal import edge_refine_profile
+    n, nw = 40, 400
+    sky = np.full((n, nw), 30.0)
+    counts = sky + 1.5 + rng.normal(0, 0.1, (n, nw))            # true offset +1.5 in every fibre
+    counts[:, :40] = 0.0                                        # zero-filled: residual would be -30
+    flagged = np.zeros((n, nw), bool)
+    flagged[:, 100:140] = True                                  # flagged pixels carrying junk
+    counts[:, 100:140] += 500.0
+    prof = edge_refine_profile(counts, sky, np.ones(n, bool), window=4, bad=flagged)
+    assert np.all(np.abs(prof - 1.5) < 0.05)
+    # beyond the sky model both planes are zero-filled: those pixels must not pin the median at 0
+    counts2 = sky + 1.5 + rng.normal(0, 0.1, (n, nw))
+    sky2 = sky.copy()
+    counts2[:, :220] = 0.0; sky2[:, :220] = 0.0                 # more than half the row
+    prof2 = edge_refine_profile(counts2, sky2, np.ones(n, bool), window=4)
+    assert np.all(np.abs(prof2 - 1.5) < 0.05)
+
+
+def test_template_scope_is_the_default():
+    from llamas_pyjamas.Sky.skyPedestal import DEFAULT_SCOPE
+    assert DEFAULT_SCOPE == 'template'
+
+
+def test_edge_scope_needs_no_template():
+    counts, sky0, tp, _floor = _camera(floor_amp=2.0)           # ~+2 (to +6) in every fibre
+    cam = _Cam(counts, sky0.copy(), tp)
+    apply_continuum_pedestal([cam], {'sky_pedestal_scope': 'edge'})
+    assert np.allclose(cam.sky_pedestal, 0.0)                   # no template term
+    assert np.all(np.abs(cam.sky_edge_refine - 4.0) < 0.5)      # median of 2 + 0.01 x over 400 px
+    assert np.allclose(np.asarray(cam.sky) - sky0, cam.sky_edge_refine[:, None])
+
+
 def test_short_exposure_guard():
     from llamas_pyjamas.Sky.skyPedestal import _short_exposure
     assert _short_exposure({'SEXPTIME': 4.0}, {})                       # 4s standard -> skip

@@ -102,13 +102,23 @@ def measure_reference_flux(super_rss, sources: Sequence[SkyCoord], *, radius_arc
     Complete-coverage: if ANY fibre-channel inside the aperture lacks a usable band integral
     (masked, too little data in the window), the measurement is NaN rather than a partial sum --
     a fibre silently missing from one exposure's sum would make that exposure look faint and be
-    scaled up. A source the exposure does not cover is also NaN."""
+    scaled up. A source the exposure does not cover is also NaN.
+
+    Fibres the co-add leaves out as strong negative outliers (``SuperRSS.mask_bad_fibres``) are
+    put back for this measurement. With a quiet sky a few over-subtracted fibres in a source's
+    wings trip that cut, and they made the red photometry NaN in 5 of 7 exposures of one field
+    (ut20260930_01, J2151): the scales were then filled from the other two."""
     lo, hi = band or _full_band(super_rss, channels)
     ras, decs, vals, exps = [], [], [], []
     for c in super_rss._resolve_channels(channels):
         st = super_rss.channels[c]
-        common = common_coverage(st.wave, ~st.mask & np.isfinite(st.flux))
-        bi = band_integral(st.flux, st.wave, st.mask, lo, hi, common=common)
+        mask = st.mask
+        if getattr(st, 'badfibre_premask', None):
+            mask = st.mask.copy()
+            for r, m in st.badfibre_premask.items():
+                mask[r] = m
+        common = common_coverage(st.wave, ~mask & np.isfinite(st.flux))
+        bi = band_integral(st.flux, st.wave, mask, lo, hi, common=common)
         if not np.isfinite(bi.value).any():
             continue                                  # this channel does not cover the band
         placed = np.isfinite(st.ra) & np.isfinite(st.dec)
@@ -130,14 +140,17 @@ def measure_reference_flux(super_rss, sources: Sequence[SkyCoord], *, radius_arc
     return out
 
 
-def transparency_scales(super_rss, *, sources: Optional[Sequence[SkyCoord]] = None, n_sources=2,
-                        radius_arcsec=2.0, band=None, channels=None, reference='median',
+def transparency_scales(super_rss, *, sources: Optional[Sequence[SkyCoord]] = None, n_sources=1,
+                        radius_arcsec=3.0, band=None, channels=None, reference='max',
                         max_scale=3.0) -> Dict[str, float]:
     """Per-exposure photometric scale from the in-field reference source(s).
 
     For each source, scale_e = (reference flux) / (exposure e's aperture flux), with the reference
-    the ``'median'`` (or ``'max'``) of that source's fluxes across exposures. Per-exposure scales
-    are the MEDIAN over sources (robust to one source being partially covered). Returns
+    the ``'max'`` (the clearest exposure, so every scale is >= 1; default) or the ``'median'`` of
+    that source's fluxes across exposures. Per-exposure scales are the MEDIAN over sources.
+    The defaults use the brightest source alone (a faint second source, or one partly off the
+    field in some dithers, drags the median) in a 3 arcsec aperture (wide enough to hold the
+    source's walk with wavelength when the ADC is not correcting). Returns
     ``{exposure_id: scale}`` for :meth:`SuperRSS.apply_scales`. A source measurement with any
     aperture fibre missing is not used (see :func:`measure_reference_flux`); an exposure left with
     no usable measurement raises :class:`TransparencyError` rather than staying at 1.0 while the

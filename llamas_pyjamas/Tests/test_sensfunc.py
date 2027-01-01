@@ -99,6 +99,20 @@ def test_fit_recovers_continuum_through_masked_line():
         'fit should ignore the masked line and follow the continuum'
 
 
+def test_fit_is_a_straight_bridge_across_a_masked_gap():
+    # breakpoints finer than the gap leave the spline unconstrained inside it: x2.8 at He I 4471
+    # in the Feige 110 blue sensfunc. Inside a gap the fit must be the line between its edges.
+    wave, sens, true, dip = _synthetic_ratio()
+    good = build_good_mask(wave, [(4990.0, 5110.0)])
+    fit, _used = fit_sensitivity(wave, sens, good, bkspace=20.0)   # 6 breakpoints inside the gap
+    gap = np.where(~good)[0]
+    a, b = gap[0] - 1, gap[-1] + 1
+    line = np.log10(fit[a]) + (np.log10(fit[b]) - np.log10(fit[a])) * (wave[gap] - wave[a]) / (wave[b] - wave[a])
+    assert np.allclose(np.log10(fit[gap]), line, atol=1e-9)
+    assert np.all(np.abs(fit[gap] / true[gap] - 1.0) < 0.02)
+    assert np.all(np.abs(fit[good] / true[good] - 1.0) < 0.02)     # outside the gap: untouched fit
+
+
 def test_fit_without_mask_is_dragged_by_line():
     # Control: without masking, the fit is pulled toward the dip -- shows the mask matters.
     wave, sens, true, dip = _synthetic_ratio()
